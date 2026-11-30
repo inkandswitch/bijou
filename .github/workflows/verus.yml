@@ -1,7 +1,7 @@
 name: Verus
 
-# Formal verification of `bijoux::u64` against its Verus model
-# (bijoux/src/u64/spec.rs). `nix run .#ci-verus` runs the same command
+# Formal verification of `bijoux`'s six formats against their Verus model
+# (bijoux/src/spec.rs). `nix run .#ci-verus` runs the same command
 # locally.
 #
 # Non-blocking (`continue-on-error`) while the Verus toolchain pin is

@@ -104,7 +104,17 @@
 #[allow(unused_imports)] // vec! macro used in tests
 use alloc::{vec, vec::Vec};
 
+/// Verus bridge to the bijou model, at 16 tiers (ghost code only).
+///
+/// Gated on `verus_only` as well as the feature. See [`crate::spec`].
+#[cfg(all(feature = "verus", verus_only))]
+pub mod spec;
+
+#[cfg(feature = "verus")]
+use vstd::prelude::*;
+
 /// Maximum number of bytes a `bijou128` encoding can occupy.
+#[cfg_attr(feature = "verus", verus_verify)]
 pub const MAX_BYTES: usize = 17;
 
 /// Tag byte threshold: values below this are encoded as a single byte.
@@ -112,9 +122,11 @@ pub const MAX_BYTES: usize = 17;
 /// Compare with `bijou64::TAG_THRESHOLD = 248`; bijou128 reserves 16 tag
 /// values (`0xF0..=0xFF`) instead of 8, since spanning 128 bits requires
 /// payloads up to 16 bytes wide.
+#[cfg_attr(feature = "verus", verus_verify)]
 const TAG_THRESHOLD: u8 = 240;
 
 /// Number of multi-byte tiers (tags 240–255).
+#[cfg_attr(feature = "verus", verus_verify)]
 const NUM_TIERS: usize = 16;
 
 /// Computes the tier offset for tier `n`.
@@ -122,6 +134,11 @@ const NUM_TIERS: usize = 16;
 /// Each tier's offset is the first value not representable by the previous
 /// tier. Recurrence: `offset(n) = offset(n-1) + 256^(n-1)` for `n >= 2`,
 /// with `offset(1) = 240` and `offset(0) = 0`.
+///
+/// Test-only. `OFFSETS` and `BOUNDS` are literals so that Verus can
+/// treat them as spec values. The `offset_table::recurrence` test pins
+/// those literals to this recurrence.
+#[cfg(test)]
 const fn tier_offset(n: usize) -> u128 {
     if n == 0 {
         return 0;
@@ -145,24 +162,25 @@ const fn tier_offset(n: usize) -> u128 {
 ///
 /// `OFFSETS[t]` is the first value that requires tier `t` (1-indexed).
 /// Index 0 is unused (tier 0 values are encoded as the tag byte itself).
+#[cfg_attr(feature = "verus", verus_verify)]
 const OFFSETS: [u128; NUM_TIERS + 1] = [
-    tier_offset(0),
-    tier_offset(1),
-    tier_offset(2),
-    tier_offset(3),
-    tier_offset(4),
-    tier_offset(5),
-    tier_offset(6),
-    tier_offset(7),
-    tier_offset(8),
-    tier_offset(9),
-    tier_offset(10),
-    tier_offset(11),
-    tier_offset(12),
-    tier_offset(13),
-    tier_offset(14),
-    tier_offset(15),
-    tier_offset(16),
+    0x0000_0000_0000_0000_0000_0000_0000_0000,
+    0x0000_0000_0000_0000_0000_0000_0000_00F0,
+    0x0000_0000_0000_0000_0000_0000_0000_01F0,
+    0x0000_0000_0000_0000_0000_0000_0001_01F0,
+    0x0000_0000_0000_0000_0000_0000_0101_01F0,
+    0x0000_0000_0000_0000_0000_0001_0101_01F0,
+    0x0000_0000_0000_0000_0000_0101_0101_01F0,
+    0x0000_0000_0000_0000_0001_0101_0101_01F0,
+    0x0000_0000_0000_0000_0101_0101_0101_01F0,
+    0x0000_0000_0000_0001_0101_0101_0101_01F0,
+    0x0000_0000_0000_0101_0101_0101_0101_01F0,
+    0x0000_0000_0001_0101_0101_0101_0101_01F0,
+    0x0000_0000_0101_0101_0101_0101_0101_01F0,
+    0x0000_0001_0101_0101_0101_0101_0101_01F0,
+    0x0000_0101_0101_0101_0101_0101_0101_01F0,
+    0x0001_0101_0101_0101_0101_0101_0101_01F0,
+    0x0101_0101_0101_0101_0101_0101_0101_01F0,
 ];
 
 /// Per-tier upper bounds (exclusive).
@@ -170,23 +188,24 @@ const OFFSETS: [u128; NUM_TIERS + 1] = [
 /// A value belongs to tier `t` if `OFFSETS[t] <= value < BOUNDS[t]`.
 /// `BOUNDS[t] == OFFSETS[t + 1]` for tiers 1–15. Tier 16 extends to
 /// `u128::MAX` (the decoder handles overflow via `checked_add`).
+#[cfg_attr(feature = "verus", verus_verify)]
 const BOUNDS: [u128; NUM_TIERS + 1] = [
-    tier_offset(1), // tier 0 upper bound = tier 1 offset
-    tier_offset(2),
-    tier_offset(3),
-    tier_offset(4),
-    tier_offset(5),
-    tier_offset(6),
-    tier_offset(7),
-    tier_offset(8),
-    tier_offset(9),
-    tier_offset(10),
-    tier_offset(11),
-    tier_offset(12),
-    tier_offset(13),
-    tier_offset(14),
-    tier_offset(15),
-    tier_offset(16),
+    0x0000_0000_0000_0000_0000_0000_0000_00F0,
+    0x0000_0000_0000_0000_0000_0000_0000_01F0,
+    0x0000_0000_0000_0000_0000_0000_0001_01F0,
+    0x0000_0000_0000_0000_0000_0000_0101_01F0,
+    0x0000_0000_0000_0000_0000_0001_0101_01F0,
+    0x0000_0000_0000_0000_0000_0101_0101_01F0,
+    0x0000_0000_0000_0000_0001_0101_0101_01F0,
+    0x0000_0000_0000_0000_0101_0101_0101_01F0,
+    0x0000_0000_0000_0001_0101_0101_0101_01F0,
+    0x0000_0000_0000_0101_0101_0101_0101_01F0,
+    0x0000_0000_0001_0101_0101_0101_0101_01F0,
+    0x0000_0000_0101_0101_0101_0101_0101_01F0,
+    0x0000_0001_0101_0101_0101_0101_0101_01F0,
+    0x0000_0101_0101_0101_0101_0101_0101_01F0,
+    0x0001_0101_0101_0101_0101_0101_0101_01F0,
+    0x0101_0101_0101_0101_0101_0101_0101_01F0,
     u128::MAX, // tier 16 extends to u128::MAX
 ];
 
@@ -209,7 +228,15 @@ const BOUNDS: [u128; NUM_TIERS + 1] = [
 /// ```
 #[inline]
 #[must_use]
+#[cfg_attr(feature = "verus",
+    verus_spec(n => ensures n == spec::encode(value).len())
+)]
 pub const fn encoded_len(value: u128) -> usize {
+    proof! {
+        broadcast use spec::offset_table_matches;
+        spec::encode_len(value);
+    }
+
     // Fast path: tier 0 values (0–239) are the most common in many
     // workloads and need only a single well-predicted comparison.
     if value < BOUNDS[0] {
@@ -219,7 +246,10 @@ pub const fn encoded_len(value: u128) -> usize {
     // For multi-byte tiers, derive the tier from the value's bit-width
     // via `leading_zeros` (a single `lzcnt`/`clz` instruction on most
     // architectures), then correct with one comparison.
-    let bw = 128 - value.leading_zeros(); // u32, 8..=128 here
+    proof! {
+        spec::bit_width_bounds(value);
+    }
+    let bw = 128 - leading_zeros(value); // u32, 8..=128 here
 
     // Same formula as bijou64: `(bw - 1) / 8 + 2`.
     //   bw=8     -> candidate 2  (tier 1, 2 bytes total)
@@ -227,6 +257,10 @@ pub const fn encoded_len(value: u128) -> usize {
     //   ...
     //   bw=128   -> candidate 17 (tier 16, 17 bytes total)
     let candidate = ((bw - 1) / 8 + 2) as usize;
+
+    proof! {
+        spec::candidate_tier(value);
+    }
 
     // The candidate can be at most 1 too high because bijou128's tier
     // offsets push the boundary slightly past each power-of-256.
@@ -305,6 +339,7 @@ pub fn encode(value: u128, buf: &mut Vec<u8>) {
 /// let collected: Vec<u8> = enc.into_iter().collect();
 /// assert_eq!(collected, [0xF0, 0x00]);
 /// ```
+#[cfg_attr(feature = "verus", verus_verify)]
 #[derive(Debug, Clone, Copy)]
 pub struct EncodedU128 {
     buf: [u8; MAX_BYTES],
@@ -354,6 +389,7 @@ impl Ord for EncodedU128 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify)]
 impl EncodedU128 {
     /// Length of the encoding in bytes (always in `1..=MAX_BYTES`).
     #[inline]
@@ -383,7 +419,14 @@ impl EncodedU128 {
     #[inline]
     #[must_use]
     #[allow(clippy::indexing_slicing)] // len is invariant <= MAX_BYTES
+    #[cfg_attr(feature = "verus", verus_spec(s =>
+        requires self.wf(),
+        ensures s@ =~= self.view(),
+    ))]
     pub const fn as_slice(&self) -> &[u8] {
+        proof! {
+            self.lemma_fields();
+        }
         self.buf.split_at(self.len as usize).0
     }
 }
@@ -411,6 +454,7 @@ impl core::borrow::Borrow<[u8]> for EncodedU128 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify(external))]
 impl IntoIterator for EncodedU128 {
     type Item = u8;
     type IntoIter = core::iter::Take<core::array::IntoIter<u8, MAX_BYTES>>;
@@ -428,6 +472,35 @@ impl<'a> IntoIterator for &'a EncodedU128 {
     fn into_iter(self) -> Self::IntoIter {
         self.as_slice().iter()
     }
+}
+
+/// TRUSTED: `u128::leading_zeros` has no vstd specification (vstd covers
+/// `u8` to `u64`). We assert that it counts leading zero bits, defined the
+/// way vstd defines `u64_leading_zeros`. This can be checked against the
+/// `u128::leading_zeros` docs.
+#[cfg_attr(feature = "verus", verus_verify(external_body))]
+#[cfg_attr(feature = "verus", verus_spec(n =>
+    ensures
+        n as int == spec::u128_leading_zeros(value),
+        n <= 128,
+))]
+#[inline]
+const fn leading_zeros(value: u128) -> u32 {
+    value.leading_zeros()
+}
+
+/// TRUSTED: `u128::to_be_bytes` has no vstd specification. We assert that
+/// core's big-endian serialisation agrees with the model's `be_bytes` at
+/// width 16. This can be checked against the `u128::to_be_bytes` docs. The
+/// model side is checked against the specification's test vectors in
+/// `spec/tests.rs`.
+#[cfg_attr(feature = "verus", verus_verify(external_body))]
+#[cfg_attr(feature = "verus", verus_spec(b =>
+    ensures b@ =~= spec::model::be_bytes(value as int, 16),
+))]
+#[inline]
+const fn to_be_bytes(value: u128) -> [u8; 16] {
+    value.to_be_bytes()
 }
 
 /// Encodes `value` as a stack-allocated [`EncodedU128`].
@@ -454,9 +527,19 @@ impl<'a> IntoIterator for &'a EncodedU128 {
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::indexing_slicing)]
+// The `let encoded = ..` binding exists so that the ghost block after it
+// can name the value. Without the feature the block erases, and clippy
+// sees a `let` immediately returned.
+#[allow(clippy::let_and_return)]
+#[cfg_attr(feature = "verus", verus_spec(e =>
+   ensures
+      e.wf(),
+      e.spec_len() == spec::encode(value).len(),
+      e.view() =~= spec::encode(value),
+))]
 pub const fn encoded_bytes(value: u128) -> EncodedU128 {
     if value < BOUNDS[0] {
-        return EncodedU128 {
+        let encoded = EncodedU128 {
             buf: [
                 (value & 0xFF) as u8,
                 0,
@@ -478,12 +561,29 @@ pub const fn encoded_bytes(value: u128) -> EncodedU128 {
             ],
             len: 1,
         };
+        proof! {
+            encoded.lemma_fields();
+            spec::small_identity(value);
+            assert(value & 0xFF == value) by (bit_vector) requires value < 256;
+        }
+        return encoded;
     }
 
-    let bw = 128 - value.leading_zeros();
+    proof! {
+        spec::bit_width_bounds(value);
+    }
+    let bw = 128 - leading_zeros(value);
     let mut tier = ((bw - 1) / 8 + 1) as usize;
     if value < BOUNDS[tier - 1] {
         tier -= 1;
+    }
+
+    proof! {
+        broadcast use spec::offset_table_matches;
+        spec::encode_len(value);
+        spec::candidate_tier(value);
+        // From here, tier == tier_of(value), so
+        // offset(tier) <= value < bound(tier).
     }
 
     // Shift the payload so its `tier` significant bytes occupy the
@@ -493,9 +593,9 @@ pub const fn encoded_bytes(value: u128) -> EncodedU128 {
     // literal that LLVM compiles to a single `bswap` + 17-byte store.
     let tag = (TAG_THRESHOLD as usize + tier - 1) as u8;
     let payload = (value - OFFSETS[tier]) << (8 * (NUM_TIERS - tier));
-    let pb = payload.to_be_bytes();
+    let pb = to_be_bytes(payload);
 
-    EncodedU128 {
+    let encoded = EncodedU128 {
         buf: [
             tag, pb[0], pb[1], pb[2], pb[3], pb[4], pb[5], pb[6], pb[7], pb[8], pb[9], pb[10],
             pb[11], pb[12], pb[13], pb[14], pb[15],
@@ -503,7 +603,53 @@ pub const fn encoded_bytes(value: u128) -> EncodedU128 {
         // Invariant: `tier ∈ [1, 16]` and `2 <= tier + 1 <= MAX_BYTES = 17`,
         // so the cast cannot truncate.
         len: (tier + 1) as u8,
+    };
+
+    proof! {
+        encoded.lemma_fields();
+        spec::tier_width(tier as int);
+        spec::payload_shift((value - OFFSETS[tier as int]) as u128, tier as nat);
+        spec::shifted_prefix((value - OFFSETS[tier as int]) as int, tier as nat);
     }
+
+    encoded
+}
+
+/// TRUSTED: `u128::from_be_bytes` has no vstd specification. We assert that
+/// core's big-endian deserialisation agrees with the model's `be_value`.
+/// This can be checked against the `u128::from_be_bytes` docs.
+#[cfg_attr(feature = "verus", verus_verify(external_body))]
+#[cfg_attr(feature = "verus", verus_spec(v =>
+    ensures v as int == spec::be_value(bytes@),
+))]
+#[inline]
+const fn from_be_bytes(bytes: [u8; 16]) -> u128 {
+    u128::from_be_bytes(bytes)
+}
+
+/// Payload of a tier-`t` encoding, from its `t` big-endian bytes padded
+/// to the left with `16 - t` zeros.
+///
+/// This exists so that each `decode` arm carries one proof obligation
+/// instead of 16 copies. The padded array is the model's
+/// `zeros(16-t) + rest[..t]`, and leading zeros do not change `be_value`.
+/// It is always inlined, so the codegen is the same as calling
+/// `from_be_bytes` directly.
+#[cfg_attr(feature = "verus", verus_spec(p =>
+    requires
+        1 <= t <= 16,
+        rest.len() >= t,
+        bytes@ =~= spec::zeros((16 - t) as nat) + rest@.subrange(0, t as int),
+    ensures
+        p as int == spec::be_value(rest@.subrange(0, t as int)),
+))]
+#[inline]
+#[allow(unused_variables)] // `t`, `rest` are used only in the ghost proof block
+const fn payload_from(t: usize, rest: &[u8], bytes: [u8; 16]) -> u128 {
+    proof! {
+        spec::padded_payload(bytes@, rest@, t as int);
+    }
+    from_be_bytes(bytes)
 }
 
 /// Decodes a `bijou128` from the front of `buf`.
@@ -535,7 +681,17 @@ pub const fn encoded_bytes(value: u128) -> EncodedU128 {
 // clippy::too_many_lines threshold. Splitting it would force a
 // runtime-length copy (see bijou64's `OPTIMISATION.md`), so we keep
 // the explicit per-tier dispatch.
-#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+#[allow(clippy::indexing_slicing)] // every index is guarded by the preceding length check
+#[allow(clippy::too_many_lines)]
+// Sixteen arms, each building a 16-byte array, exceed the solver's default
+// budget for one function.
+#[cfg_attr(feature = "verus", verus_verify(rlimit(100)))]
+#[cfg_attr(feature = "verus", verus_spec(r =>
+    ensures
+        r matches Ok((v, n)) ==> spec::decode(buf@) == spec::DecodeOutcome::Ok(v as int, n as nat),
+        r matches Err(DecodeError::BufferTooShort) ==> spec::decode(buf@) is TooShort,
+        r matches Err(DecodeError::Overflow) ==> spec::decode(buf@) is Overflow,
+))]
 pub const fn decode(buf: &[u8]) -> Result<(u128, usize), DecodeError> {
     let Some((&tag, rest)) = buf.split_first() else {
         return Err(DecodeError::BufferTooShort);
@@ -545,145 +701,274 @@ pub const fn decode(buf: &[u8]) -> Result<(u128, usize), DecodeError> {
         return Ok((tag as u128, 1));
     }
 
-    // Read big-endian payload and add tier offset. Slice-pattern matching
-    // proves to the compiler that enough bytes exist in each arm, and
-    // `u128::from_be_bytes` reconstructs the payload without manual shifts.
+    // Read big-endian payload and add tier offset. Each arm checks the
+    // length once, then builds a fixed-shape array for `from_be_bytes`,
+    // which reconstructs the payload without manual shifts. These arms
+    // used to be slice patterns such as `&[a, b, ..]`. Verus does not
+    // support `..` in slice patterns. The bounds check and the
+    // fixed-size copy are the same.
     //
     // NOTE: bijou64 documents that consolidating these into a single
     // tier-dispatched while-loop pad regressed decode 4–7× on Zen 5 because
     // LLVM specialises each arm here to a fixed-size copy. The same
     // expectation applies at 128 bits — keep the per-tier arms.
+    let r = rest;
     let (offset, payload, consumed) = match tag {
-        0xF0 => match rest {
-            &[a, ..] => (
+        0xF0 => {
+            if r.is_empty() {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[1],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a]),
+                payload_from(1, r, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, r[0]]),
                 2,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF1 => match rest {
-            &[a, b, ..] => (
+            )
+        }
+        0xF1 => {
+            if r.len() < 2 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[2],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b]),
+                payload_from(2, r, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, r[0], r[1]]),
                 3,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF2 => match rest {
-            &[a, b, c, ..] => (
+            )
+        }
+        0xF2 => {
+            if r.len() < 3 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[3],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c]),
+                payload_from(
+                    3,
+                    r,
+                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, r[0], r[1], r[2]],
+                ),
                 4,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF3 => match rest {
-            &[a, b, c, d, ..] => (
+            )
+        }
+        0xF3 => {
+            if r.len() < 4 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[4],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d]),
+                payload_from(
+                    4,
+                    r,
+                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, r[0], r[1], r[2], r[3]],
+                ),
                 5,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF4 => match rest {
-            &[a, b, c, d, e, ..] => (
+            )
+        }
+        0xF4 => {
+            if r.len() < 5 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[5],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d, e]),
+                payload_from(
+                    5,
+                    r,
+                    [
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4],
+                    ],
+                ),
                 6,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF5 => match rest {
-            &[a, b, c, d, e, f, ..] => (
+            )
+        }
+        0xF5 => {
+            if r.len() < 6 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[6],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d, e, f]),
+                payload_from(
+                    6,
+                    r,
+                    [
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5],
+                    ],
+                ),
                 7,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF6 => match rest {
-            &[a, b, c, d, e, f, g, ..] => (
+            )
+        }
+        0xF6 => {
+            if r.len() < 7 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[7],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d, e, f, g]),
+                payload_from(
+                    7,
+                    r,
+                    [
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6],
+                    ],
+                ),
                 8,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF7 => match rest {
-            &[a, b, c, d, e, f, g, h, ..] => (
+            )
+        }
+        0xF7 => {
+            if r.len() < 8 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[8],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d, e, f, g, h]),
+                payload_from(
+                    8,
+                    r,
+                    [
+                        0, 0, 0, 0, 0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7],
+                    ],
+                ),
                 9,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF8 => match rest {
-            &[a, b, c, d, e, f, g, h, i, ..] => (
+            )
+        }
+        0xF8 => {
+            if r.len() < 9 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[9],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, 0, a, b, c, d, e, f, g, h, i]),
+                payload_from(
+                    9,
+                    r,
+                    [
+                        0, 0, 0, 0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
+                    ],
+                ),
                 10,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF9 => match rest {
-            &[a, b, c, d, e, f, g, h, i, j, ..] => (
+            )
+        }
+        0xF9 => {
+            if r.len() < 10 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[10],
-                u128::from_be_bytes([0, 0, 0, 0, 0, 0, a, b, c, d, e, f, g, h, i, j]),
+                payload_from(
+                    10,
+                    r,
+                    [
+                        0, 0, 0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
+                        r[9],
+                    ],
+                ),
                 11,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFA => match rest {
-            &[a, b, c, d, e, f, g, h, i, j, k, ..] => (
+            )
+        }
+        0xFA => {
+            if r.len() < 11 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[11],
-                u128::from_be_bytes([0, 0, 0, 0, 0, a, b, c, d, e, f, g, h, i, j, k]),
+                payload_from(
+                    11,
+                    r,
+                    [
+                        0, 0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9],
+                        r[10],
+                    ],
+                ),
                 12,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFB => match rest {
-            &[a, b, c, d, e, f, g, h, i, j, k, l, ..] => (
+            )
+        }
+        0xFB => {
+            if r.len() < 12 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[12],
-                u128::from_be_bytes([0, 0, 0, 0, a, b, c, d, e, f, g, h, i, j, k, l]),
+                payload_from(
+                    12,
+                    r,
+                    [
+                        0, 0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9],
+                        r[10], r[11],
+                    ],
+                ),
                 13,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFC => match rest {
-            &[a, b, c, d, e, f, g, h, i, j, k, l, m, ..] => (
+            )
+        }
+        0xFC => {
+            if r.len() < 13 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[13],
-                u128::from_be_bytes([0, 0, 0, a, b, c, d, e, f, g, h, i, j, k, l, m]),
+                payload_from(
+                    13,
+                    r,
+                    [
+                        0, 0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10],
+                        r[11], r[12],
+                    ],
+                ),
                 14,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFD => match rest {
-            &[a, b, c, d, e, f, g, h, i, j, k, l, m, n, ..] => (
+            )
+        }
+        0xFD => {
+            if r.len() < 14 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[14],
-                u128::from_be_bytes([0, 0, a, b, c, d, e, f, g, h, i, j, k, l, m, n]),
+                payload_from(
+                    14,
+                    r,
+                    [
+                        0, 0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10],
+                        r[11], r[12], r[13],
+                    ],
+                ),
                 15,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFE => match rest {
-            &[a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, ..] => (
+            )
+        }
+        0xFE => {
+            if r.len() < 15 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[15],
-                u128::from_be_bytes([0, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o]),
+                payload_from(
+                    15,
+                    r,
+                    [
+                        0, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10],
+                        r[11], r[12], r[13], r[14],
+                    ],
+                ),
                 16,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
+            )
+        }
         // 0xFF — only remaining value since tag >= TAG_THRESHOLD (240)
-        _ => match rest {
-            &[a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, ..] => (
+        _ => {
+            if r.len() < 16 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
                 OFFSETS[16],
-                u128::from_be_bytes([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]),
+                payload_from(
+                    16,
+                    r,
+                    [
+                        r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11],
+                        r[12], r[13], r[14], r[15],
+                    ],
+                ),
                 17,
-            ),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
+            )
+        }
     };
+    proof! {
+        broadcast use spec::offset_table_matches;
+        let t = (consumed - 1) as int;
+        assert(rest@.subrange(0, t) =~= buf@.subrange(1, t + 1));
+        spec::decode_arm(buf@, t, payload as int);
+    }
 
     match offset.checked_add(payload) {
         Some(value) => Ok((value, consumed)),
@@ -819,21 +1104,25 @@ pub fn decode_all(buf: &[u8]) -> Result<Vec<u128>, DecodeError> {
 /// the same share. Every generated value is a valid, canonical encoding.
 #[cfg(feature = "arbitrary")]
 impl<'a> arbitrary::Arbitrary<'a> for EncodedU128 {
+    // `choose_index(NUM_TIERS + 1)` returns `0..=NUM_TIERS`, and both
+    // tables have `NUM_TIERS + 1` entries.
+    #[allow(clippy::indexing_slicing)]
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
         let tier = u.choose_index(NUM_TIERS + 1)?;
-        let lo = tier_offset(tier);
-        // `tier_offset` saturates past the top tier, which would exclude
-        // `u128::MAX` itself, so the top tier's bound is explicit.
+        let lo = OFFSETS[tier];
+        // `BOUNDS[t]` is the exclusive upper bound below the top tier.
+        // The top tier runs to `u128::MAX` inclusive.
         let hi = if tier == NUM_TIERS {
             u128::MAX
         } else {
-            tier_offset(tier + 1) - 1
+            BOUNDS[tier] - 1
         };
         u.int_in_range(lo..=hi).map(encoded_bytes)
     }
 }
 
 /// Errors that can occur when decoding a `bijou128`.
+#[cfg_attr(feature = "verus", verus_verify(external_derive))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum DecodeError {
@@ -870,6 +1159,23 @@ mod tests {
                     "OFFSETS[{i}] does not satisfy recurrence"
                 );
             }
+
+            // The tables are literals. The generator above pins them.
+            for i in 0..=NUM_TIERS {
+                assert_eq!(
+                    OFFSETS[i],
+                    tier_offset(i),
+                    "OFFSETS[{i}] drifted from the recurrence"
+                );
+            }
+            for i in 0..NUM_TIERS {
+                assert_eq!(
+                    BOUNDS[i],
+                    tier_offset(i + 1),
+                    "BOUNDS[{i}] drifted from the recurrence"
+                );
+            }
+            assert_eq!(BOUNDS[NUM_TIERS], u128::MAX);
         }
 
         #[test]

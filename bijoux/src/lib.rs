@@ -84,6 +84,15 @@ mod u64;
 
 mod codec;
 
+/// Verus model of the bijou family and its theorems (ghost code only).
+///
+/// Gated on `verus_only` as well as the feature. `cargo verus` sets that
+/// cfg and plain `cargo build --features verus` does not. Under plain
+/// rustc, `vstd` is ghost-erased, so spec items such as `pow` do not
+/// exist.
+#[cfg(all(feature = "verus", verus_only))]
+pub mod spec;
+
 #[cfg(feature = "verus")]
 #[allow(unused_imports)]
 use vstd::prelude::*;

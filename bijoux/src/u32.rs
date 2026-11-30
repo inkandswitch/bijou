@@ -88,7 +88,17 @@
 #[allow(unused_imports)] // vec! macro used in tests
 use alloc::{vec, vec::Vec};
 
+/// Verus bridge to the bijou model, at 4 tiers (ghost code only).
+///
+/// Gated on `verus_only` as well as the feature. See [`crate::spec`].
+#[cfg(all(feature = "verus", verus_only))]
+pub mod spec;
+
+#[cfg(feature = "verus")]
+use vstd::prelude::*;
+
 /// Maximum number of bytes a `bijou32` encoding can occupy.
+#[cfg_attr(feature = "verus", verus_verify)]
 pub const MAX_BYTES: usize = 5;
 
 /// Tag byte threshold: values below this are encoded as a single byte.
@@ -96,9 +106,11 @@ pub const MAX_BYTES: usize = 5;
 /// Compare with `bijou64::TAG_THRESHOLD = 248`; bijou32 reserves only 4
 /// tag values (`0xFC..=0xFF`) since 4 multi-byte tiers suffice to span
 /// 32 bits.
+#[cfg_attr(feature = "verus", verus_verify)]
 const TAG_THRESHOLD: u8 = 252;
 
 /// Number of multi-byte tiers (tags 252–255).
+#[cfg_attr(feature = "verus", verus_verify)]
 const NUM_TIERS: usize = 4;
 
 /// Computes the tier offset for tier `n`.
@@ -106,6 +118,11 @@ const NUM_TIERS: usize = 4;
 /// Each tier's offset is the first value not representable by the previous
 /// tier. Recurrence: `offset(n) = offset(n-1) + 256^(n-1)` for `n >= 2`,
 /// with `offset(1) = 252` and `offset(0) = 0`.
+///
+/// Test-only. `OFFSETS` and `BOUNDS` are literals so that Verus can
+/// treat them as spec values. The `offset_table::recurrence` test pins
+/// those literals to this recurrence.
+#[cfg(test)]
 const fn tier_offset(n: usize) -> u32 {
     if n == 0 {
         return 0;
@@ -129,12 +146,13 @@ const fn tier_offset(n: usize) -> u32 {
 ///
 /// `OFFSETS[t]` is the first value that requires tier `t` (1-indexed).
 /// Index 0 is unused (tier 0 values are encoded as the tag byte itself).
+#[cfg_attr(feature = "verus", verus_verify)]
 const OFFSETS: [u32; NUM_TIERS + 1] = [
-    tier_offset(0),
-    tier_offset(1),
-    tier_offset(2),
-    tier_offset(3),
-    tier_offset(4),
+    0x0000_0000,
+    0x0000_00FC,
+    0x0000_01FC,
+    0x0001_01FC,
+    0x0101_01FC,
 ];
 
 /// Per-tier upper bounds (exclusive).
@@ -142,11 +160,12 @@ const OFFSETS: [u32; NUM_TIERS + 1] = [
 /// A value belongs to tier `t` if `OFFSETS[t] <= value < BOUNDS[t]`.
 /// `BOUNDS[t] == OFFSETS[t + 1]` for tiers 1–3. Tier 4 extends to
 /// `u32::MAX` (the decoder handles overflow via `checked_add`).
+#[cfg_attr(feature = "verus", verus_verify)]
 const BOUNDS: [u32; NUM_TIERS + 1] = [
-    tier_offset(1), // tier 0 upper bound = tier 1 offset
-    tier_offset(2),
-    tier_offset(3),
-    tier_offset(4),
+    0x0000_00FC,
+    0x0000_01FC,
+    0x0001_01FC,
+    0x0101_01FC,
     u32::MAX, // tier 4 extends to u32::MAX
 ];
 
@@ -169,7 +188,15 @@ const BOUNDS: [u32; NUM_TIERS + 1] = [
 /// ```
 #[inline]
 #[must_use]
+#[cfg_attr(feature = "verus",
+    verus_spec(n => ensures n == spec::encode(value).len())
+)]
 pub const fn encoded_len(value: u32) -> usize {
+    proof! {
+        broadcast use spec::offset_table_matches;
+        spec::encode_len(value);
+    }
+
     // Fast path: tier 0 values (0–251) are the most common in many
     // workloads and need only a single well-predicted comparison.
     if value < BOUNDS[0] {
@@ -179,6 +206,9 @@ pub const fn encoded_len(value: u32) -> usize {
     // For multi-byte tiers, derive the tier from the value's bit-width
     // via `leading_zeros` (a single `lzcnt`/`clz` instruction on most
     // architectures), then correct with one comparison.
+    proof! {
+        spec::bit_width_bounds(value);
+    }
     let bw = 32 - value.leading_zeros(); // u32, 8..=32 here
 
     // Same formula as bijou64: `(bw - 1) / 8 + 2`.
@@ -187,6 +217,10 @@ pub const fn encoded_len(value: u32) -> usize {
     //   bw=17..24 -> candidate 4 (tier 3, 4 bytes total)
     //   bw=25..32 -> candidate 5 (tier 4, 5 bytes total)
     let candidate = ((bw - 1) / 8 + 2) as usize;
+
+    proof! {
+        spec::candidate_tier(value);
+    }
 
     // The candidate can be at most 1 too high because bijou32's tier
     // offsets push the boundary slightly past each power-of-256.
@@ -262,6 +296,7 @@ pub fn encode(value: u32, buf: &mut Vec<u8>) {
 /// let collected: Vec<u8> = enc.into_iter().collect();
 /// assert_eq!(collected, [0xFC, 0x30]);
 /// ```
+#[cfg_attr(feature = "verus", verus_verify)]
 #[derive(Debug, Clone, Copy)]
 pub struct EncodedU32 {
     buf: [u8; MAX_BYTES],
@@ -311,6 +346,7 @@ impl Ord for EncodedU32 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify)]
 impl EncodedU32 {
     /// Length of the encoding in bytes (always in `1..=MAX_BYTES`).
     #[inline]
@@ -340,7 +376,14 @@ impl EncodedU32 {
     #[inline]
     #[must_use]
     #[allow(clippy::indexing_slicing)] // len is invariant <= MAX_BYTES
+    #[cfg_attr(feature = "verus", verus_spec(s =>
+        requires self.wf(),
+        ensures s@ =~= self.view(),
+    ))]
     pub const fn as_slice(&self) -> &[u8] {
+        proof! {
+            self.lemma_fields();
+        }
         self.buf.split_at(self.len as usize).0
     }
 }
@@ -368,6 +411,7 @@ impl core::borrow::Borrow<[u8]> for EncodedU32 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify(external))]
 impl IntoIterator for EncodedU32 {
     type Item = u8;
     type IntoIter = core::iter::Take<core::array::IntoIter<u8, MAX_BYTES>>;
@@ -385,6 +429,20 @@ impl<'a> IntoIterator for &'a EncodedU32 {
     fn into_iter(self) -> Self::IntoIter {
         self.as_slice().iter()
     }
+}
+
+/// TRUSTED: `u32::to_be_bytes` has no vstd specification. We assert that
+/// core's big-endian serialisation agrees with the model's `be_bytes` at
+/// width 4. This can be checked against the `u32::to_be_bytes` docs. The
+/// model side is checked against the specification's test vectors in
+/// `spec/tests.rs`.
+#[cfg_attr(feature = "verus", verus_verify(external_body))]
+#[cfg_attr(feature = "verus", verus_spec(b =>
+    ensures b@ =~= spec::model::be_bytes(value as int, 4),
+))]
+#[inline]
+const fn to_be_bytes(value: u32) -> [u8; 4] {
+    value.to_be_bytes()
 }
 
 /// Encodes `value` as a stack-allocated [`EncodedU32`].
@@ -411,18 +469,45 @@ impl<'a> IntoIterator for &'a EncodedU32 {
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::indexing_slicing)]
+// The `let encoded = ..` binding exists so that the ghost block after it
+// can name the value. Without the feature the block erases, and clippy
+// sees a `let` immediately returned.
+#[allow(clippy::let_and_return)]
+#[cfg_attr(feature = "verus", verus_spec(e =>
+   ensures
+      e.wf(),
+      e.spec_len() == spec::encode(value).len(),
+      e.view() =~= spec::encode(value),
+))]
 pub const fn encoded_bytes(value: u32) -> EncodedU32 {
     if value < BOUNDS[0] {
-        return EncodedU32 {
+        let encoded = EncodedU32 {
             buf: [(value & 0xFF) as u8, 0, 0, 0, 0],
             len: 1,
         };
+        proof! {
+            encoded.lemma_fields();
+            spec::small_identity(value);
+            assert(value & 0xFF == value) by (bit_vector) requires value < 256;
+        }
+        return encoded;
     }
 
+    proof! {
+        spec::bit_width_bounds(value);
+    }
     let bw = 32 - value.leading_zeros();
     let mut tier = ((bw - 1) / 8 + 1) as usize;
     if value < BOUNDS[tier - 1] {
         tier -= 1;
+    }
+
+    proof! {
+        broadcast use spec::offset_table_matches;
+        spec::encode_len(value);
+        spec::candidate_tier(value);
+        // From here, tier == tier_of(value), so
+        // offset(tier) <= value < bound(tier).
     }
 
     // Shift the payload so its `tier` significant bytes occupy the
@@ -432,14 +517,60 @@ pub const fn encoded_bytes(value: u32) -> EncodedU32 {
     // literal that LLVM compiles to a single `bswap` + 5-byte store.
     let tag = (TAG_THRESHOLD as usize + tier - 1) as u8;
     let payload = (value - OFFSETS[tier]) << (8 * (NUM_TIERS - tier));
-    let pb = payload.to_be_bytes();
+    let pb = to_be_bytes(payload);
 
-    EncodedU32 {
+    let encoded = EncodedU32 {
         buf: [tag, pb[0], pb[1], pb[2], pb[3]],
         // Invariant: `tier ∈ [1, 4]` and `2 <= tier + 1 <= MAX_BYTES = 5`,
         // so the cast cannot truncate.
         len: (tier + 1) as u8,
+    };
+
+    proof! {
+        encoded.lemma_fields();
+        spec::tier_width(tier as int);
+        spec::payload_shift((value - OFFSETS[tier as int]) as u32, tier as nat);
+        spec::shifted_prefix((value - OFFSETS[tier as int]) as int, tier as nat);
     }
+
+    encoded
+}
+
+/// TRUSTED: `u32::from_be_bytes` has no vstd specification. We assert that
+/// core's big-endian deserialisation agrees with the model's `be_value`.
+/// This can be checked against the `u32::from_be_bytes` docs.
+#[cfg_attr(feature = "verus", verus_verify(external_body))]
+#[cfg_attr(feature = "verus", verus_spec(v =>
+    ensures v as int == spec::be_value(bytes@),
+))]
+#[inline]
+const fn from_be_bytes(bytes: [u8; 4]) -> u32 {
+    u32::from_be_bytes(bytes)
+}
+
+/// Payload of a tier-`t` encoding, from its `t` big-endian bytes padded
+/// to the left with `4 - t` zeros.
+///
+/// This exists so that each `decode` arm carries one proof obligation
+/// instead of 4 copies. The padded array is the model's
+/// `zeros(4-t) + rest[..t]`, and leading zeros do not change `be_value`.
+/// It is always inlined, so the codegen is the same as calling
+/// `from_be_bytes` directly.
+#[cfg_attr(feature = "verus", verus_spec(p =>
+    requires
+        1 <= t <= 4,
+        rest.len() >= t,
+        bytes@ =~= spec::zeros((4 - t) as nat) + rest@.subrange(0, t as int),
+    ensures
+        p as int == spec::be_value(rest@.subrange(0, t as int)),
+))]
+#[inline]
+#[allow(unused_variables)] // `t`, `rest` are used only in the ghost proof block
+const fn payload_from(t: usize, rest: &[u8], bytes: [u8; 4]) -> u32 {
+    proof! {
+        spec::padded_payload(bytes@, rest@, t as int);
+    }
+    from_be_bytes(bytes)
 }
 
 /// Decodes a `bijou32` from the front of `buf`.
@@ -466,7 +597,13 @@ pub const fn encoded_bytes(value: u32) -> EncodedU32 {
 /// assert_eq!((v, n), (300, 2));
 /// ```
 #[inline]
-#[allow(clippy::many_single_char_names)] // byte destructuring in slice patterns
+#[allow(clippy::indexing_slicing)] // every index is guarded by the preceding length check
+#[cfg_attr(feature = "verus", verus_spec(r =>
+    ensures
+        r matches Ok((v, n)) ==> spec::decode(buf@) == spec::DecodeOutcome::Ok(v as int, n as nat),
+        r matches Err(DecodeError::BufferTooShort) ==> spec::decode(buf@) is TooShort,
+        r matches Err(DecodeError::Overflow) ==> spec::decode(buf@) is Overflow,
+))]
 pub const fn decode(buf: &[u8]) -> Result<(u32, usize), DecodeError> {
     let Some((&tag, rest)) = buf.split_first() else {
         return Err(DecodeError::BufferTooShort);
@@ -476,33 +613,51 @@ pub const fn decode(buf: &[u8]) -> Result<(u32, usize), DecodeError> {
         return Ok((tag as u32, 1));
     }
 
-    // Read big-endian payload and add tier offset. Slice-pattern matching
-    // proves to the compiler that enough bytes exist in each arm, and
-    // `u32::from_be_bytes` reconstructs the payload without manual shifts.
+    // Read big-endian payload and add tier offset. Each arm checks the
+    // length once, then builds a fixed-shape array for `from_be_bytes`,
+    // which reconstructs the payload without manual shifts. These arms
+    // used to be slice patterns such as `&[a, b, ..]`. Verus does not
+    // support `..` in slice patterns. The bounds check and the
+    // fixed-size copy are the same.
     //
     // NOTE: bijou64 documents that consolidating these into a single
     // tier-dispatched while-loop pad regressed decode 4–7× on Zen 5 because
     // LLVM specialises each arm here to a fixed-size copy. The same
     // expectation applies at 32 bits — keep the per-tier arms.
+    let r = rest;
     let (offset, payload, consumed) = match tag {
-        0xFC => match rest {
-            &[a, ..] => (OFFSETS[1], u32::from_be_bytes([0, 0, 0, a]), 2),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFD => match rest {
-            &[a, b, ..] => (OFFSETS[2], u32::from_be_bytes([0, 0, a, b]), 3),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFE => match rest {
-            &[a, b, c, ..] => (OFFSETS[3], u32::from_be_bytes([0, a, b, c]), 4),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
+        0xFC => {
+            if r.is_empty() {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (OFFSETS[1], payload_from(1, r, [0, 0, 0, r[0]]), 2)
+        }
+        0xFD => {
+            if r.len() < 2 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (OFFSETS[2], payload_from(2, r, [0, 0, r[0], r[1]]), 3)
+        }
+        0xFE => {
+            if r.len() < 3 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (OFFSETS[3], payload_from(3, r, [0, r[0], r[1], r[2]]), 4)
+        }
         // 0xFF — only remaining value since tag >= TAG_THRESHOLD (252)
-        _ => match rest {
-            &[a, b, c, d, ..] => (OFFSETS[4], u32::from_be_bytes([a, b, c, d]), 5),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
+        _ => {
+            if r.len() < 4 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (OFFSETS[4], payload_from(4, r, [r[0], r[1], r[2], r[3]]), 5)
+        }
     };
+    proof! {
+        broadcast use spec::offset_table_matches;
+        let t = (consumed - 1) as int;
+        assert(rest@.subrange(0, t) =~= buf@.subrange(1, t + 1));
+        spec::decode_arm(buf@, t, payload as int);
+    }
 
     match offset.checked_add(payload) {
         Some(value) => Ok((value, consumed)),
@@ -638,21 +793,25 @@ pub fn decode_all(buf: &[u8]) -> Result<Vec<u32>, DecodeError> {
 /// the same share. Every generated value is a valid, canonical encoding.
 #[cfg(feature = "arbitrary")]
 impl<'a> arbitrary::Arbitrary<'a> for EncodedU32 {
+    // `choose_index(NUM_TIERS + 1)` returns `0..=NUM_TIERS`, and both
+    // tables have `NUM_TIERS + 1` entries.
+    #[allow(clippy::indexing_slicing)]
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
         let tier = u.choose_index(NUM_TIERS + 1)?;
-        let lo = tier_offset(tier);
-        // `tier_offset` saturates past the top tier, which would exclude
-        // `u32::MAX` itself, so the top tier's bound is explicit.
+        let lo = OFFSETS[tier];
+        // `BOUNDS[t]` is the exclusive upper bound below the top tier.
+        // The top tier runs to `u32::MAX` inclusive.
         let hi = if tier == NUM_TIERS {
             u32::MAX
         } else {
-            tier_offset(tier + 1) - 1
+            BOUNDS[tier] - 1
         };
         u.int_in_range(lo..=hi).map(encoded_bytes)
     }
 }
 
 /// Errors that can occur when decoding a `bijou32`.
+#[cfg_attr(feature = "verus", verus_verify(external_derive))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum DecodeError {
@@ -689,6 +848,23 @@ mod tests {
                     "OFFSETS[{i}] does not satisfy recurrence"
                 );
             }
+
+            // The tables are literals. The generator above pins them.
+            for i in 0..=NUM_TIERS {
+                assert_eq!(
+                    OFFSETS[i],
+                    tier_offset(i),
+                    "OFFSETS[{i}] drifted from the recurrence"
+                );
+            }
+            for i in 0..NUM_TIERS {
+                assert_eq!(
+                    BOUNDS[i],
+                    tier_offset(i + 1),
+                    "BOUNDS[{i}] drifted from the recurrence"
+                );
+            }
+            assert_eq!(BOUNDS[NUM_TIERS], u32::MAX);
         }
 
         #[test]
