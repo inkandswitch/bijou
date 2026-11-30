@@ -96,16 +96,18 @@ use alloc::{vec, vec::Vec};
 pub mod spec;
 
 #[cfg(feature = "verus")]
-#[allow(unused_imports)] // used by the verus_spec attributes below
 use vstd::prelude::*;
 
 /// Maximum number of bytes a `bijou64` encoding can occupy.
+#[cfg_attr(feature = "verus", verus_verify)]
 pub const MAX_BYTES: usize = 9;
 
 /// Tag byte threshold: values below this are encoded as a single byte.
+#[cfg_attr(feature = "verus", verus_verify)]
 const TAG_THRESHOLD: u8 = 248;
 
 /// Number of multi-byte tiers (tags 248–255).
+#[cfg_attr(feature = "verus", verus_verify)]
 const NUM_TIERS: usize = 8;
 
 /// Computes the tier offset for tier `n`.
@@ -114,8 +116,9 @@ const NUM_TIERS: usize = 8;
 /// tier. Recurrence: `offset(n) = offset(n-1) + 256^(n-1)` for `n >= 2`,
 /// with `offset(1) = 248` and `offset(0) = 0`.
 ///
-/// Test-only. `OFFSETS` and `BOUNDS` are literals, and the
-/// `offset_table::recurrence` test pins those literals to this recurrence.
+/// Test-only. `OFFSETS` and `BOUNDS` are literals so that Verus can
+/// treat them as spec values. The `offset_table::recurrence` test pins
+/// those literals to this recurrence.
 #[cfg(test)]
 const fn tier_offset(n: usize) -> u64 {
     if n == 0 {
@@ -140,6 +143,7 @@ const fn tier_offset(n: usize) -> u64 {
 ///
 /// `OFFSETS[t]` is the first value that requires tier `t` (1-indexed).
 /// Index 0 is unused (tier 0 values are encoded as the tag byte itself).
+#[cfg_attr(feature = "verus", verus_verify)]
 const OFFSETS: [u64; NUM_TIERS + 1] = [
     0x0000_0000_0000_0000,
     0x0000_0000_0000_00F8,
@@ -157,6 +161,7 @@ const OFFSETS: [u64; NUM_TIERS + 1] = [
 /// A value belongs to tier `t` if `OFFSETS[t] <= value < BOUNDS[t]`.
 /// `BOUNDS[t] == OFFSETS[t + 1]` for tiers 1–7. Tier 8 extends to
 /// `u64::MAX` (the decoder handles overflow via `checked_add`).
+#[cfg_attr(feature = "verus", verus_verify)]
 const BOUNDS: [u64; NUM_TIERS + 1] = [
     0x0000_0000_0000_00F8,
     0x0000_0000_0000_01F8,
@@ -189,7 +194,16 @@ const BOUNDS: [u64; NUM_TIERS + 1] = [
 /// ```
 #[inline]
 #[must_use]
+#[cfg_attr(feature = "verus",
+    verus_spec(n => ensures n == spec::encode(value).len())
+)]
 pub const fn encoded_len(value: u64) -> usize {
+    proof! {
+        broadcast use spec::offset_table_matches;
+        spec::model::lemma::tier_exists_unique(value as int);
+        spec::properties::encode_len(value);
+    }
+
     // Fast path: tier 0 values (0–247) are the most common in many
     // workloads and need only a single well-predicted comparison.
     if value < BOUNDS[0] {
@@ -205,6 +219,11 @@ pub const fn encoded_len(value: u64) -> usize {
     // For bw=8 -> candidate 2, bw 9..=16 -> 3, 17..=24 -> 4, etc.
     // Formula: (bw - 1) / 8 + 2, which also gives 2 for bw=8.
     let candidate = ((bw - 1) / 8 + 2) as usize;
+
+    proof! {
+        spec::exec::encode::bit_width_bounds(value);
+        spec::exec::encode::candidate_tier(value);
+    }
 
     // The candidate can be at most 1 too high because bijou64's tier
     // offsets push the boundary slightly past each power-of-256.
@@ -280,6 +299,7 @@ pub fn encode(value: u64, buf: &mut Vec<u8>) {
 /// let collected: Vec<u8> = enc.into_iter().collect();
 /// assert_eq!(collected, [0xF8, 0x34]);
 /// ```
+#[cfg_attr(feature = "verus", verus_verify)]
 #[derive(Debug, Clone, Copy)]
 pub struct EncodedU64 {
     buf: [u8; MAX_BYTES],
@@ -335,6 +355,7 @@ impl Ord for EncodedU64 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify)]
 impl EncodedU64 {
     /// Length of the encoding in bytes (always in `1..=MAX_BYTES`).
     #[inline]
@@ -364,7 +385,14 @@ impl EncodedU64 {
     #[inline]
     #[must_use]
     #[allow(clippy::indexing_slicing)] // len is invariant <= MAX_BYTES
+    #[cfg_attr(feature = "verus", verus_spec(s =>
+        requires self.wf(),
+        ensures s@ =~= self.view(),
+    ))]
     pub const fn as_slice(&self) -> &[u8] {
+        proof! {
+            self.lemma_fields();
+        }
         // Const slicing requires a constant range; `self.len()` is not
         // const-usable in a slice index expression directly, but we
         // can hand-roll a `split_at` style call. `&buf[..n]` works in
@@ -396,6 +424,7 @@ impl core::borrow::Borrow<[u8]> for EncodedU64 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify(external))]
 impl IntoIterator for EncodedU64 {
     type Item = u8;
     type IntoIter = core::iter::Take<core::array::IntoIter<u8, MAX_BYTES>>;
@@ -415,8 +444,15 @@ impl<'a> IntoIterator for &'a EncodedU64 {
     }
 }
 
-/// `u64::to_be_bytes`, behind a name so a specification can be attached
-/// to it without touching call sites.
+/// TRUSTED: `u64::to_be_bytes` has no vstd specification. We assert that
+/// core's big-endian serialisation agrees with the model's `be_bytes` at
+/// width 8. This can be checked against the `u64::to_be_bytes` docs. The
+/// model side is checked against the specification's test vectors in
+/// `spec/tests.rs`.
+#[cfg_attr(feature = "verus", verus_verify(external_body))]
+#[cfg_attr(feature = "verus", verus_spec(b =>
+    ensures b@ =~= spec::be_bytes(value as int, 8),
+))]
 #[inline]
 const fn to_be_bytes(value: u64) -> [u8; 8] {
     value.to_be_bytes()
@@ -446,18 +482,43 @@ const fn to_be_bytes(value: u64) -> [u8; 8] {
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::indexing_slicing)]
+// The `let encoded = ..` binding exists so that the ghost block after it
+// can name the value. Without the feature the block erases, and clippy
+// sees a `let` immediately returned.
+#[allow(clippy::let_and_return)]
+#[cfg_attr(feature = "verus", verus_spec(e =>
+   ensures
+      e.wf(),
+      e.spec_len() == spec::encode(value).len(),
+      e.view() =~= spec::encode(value),
+))]
 pub const fn encoded_bytes(value: u64) -> EncodedU64 {
     if value < BOUNDS[0] {
-        return EncodedU64 {
+        let encoded = EncodedU64 {
             buf: [(value & 0xFF) as u8, 0, 0, 0, 0, 0, 0, 0, 0],
             len: 1,
         };
+        proof! {
+            encoded.lemma_fields();
+            spec::properties::small_identity(value);
+            assert(value & 0xFF == value) by (bit_vector) requires value < 256;
+        }
+        return encoded;
     }
 
     let bw = 64 - value.leading_zeros();
     let mut tier = ((bw - 1) / 8 + 1) as usize;
     if value < BOUNDS[tier - 1] {
         tier -= 1;
+    }
+
+    proof! {
+        broadcast use spec::offset_table_matches;
+        spec::model::lemma::tier_exists_unique(value as int);
+        spec::exec::encode::bit_width_bounds(value);
+        spec::exec::encode::candidate_tier(value);
+        // From here, tier == tier_of(value), so
+        // offset(tier) <= value < bound(tier).
     }
 
     // Shift the payload so its `tier` significant bytes occupy the
@@ -469,16 +530,31 @@ pub const fn encoded_bytes(value: u64) -> EncodedU64 {
     let payload = (value - OFFSETS[tier]) << (8 * (NUM_TIERS - tier));
     let pb = to_be_bytes(payload);
 
-    EncodedU64 {
+    let encoded = EncodedU64 {
         buf: [tag, pb[0], pb[1], pb[2], pb[3], pb[4], pb[5], pb[6], pb[7]],
         // Invariant: `tier ∈ [1, 8]` and `1 <= tier + 1 <= MAX_BYTES = 9`,
         // so the cast cannot truncate.
         len: (tier + 1) as u8,
+    };
+
+    proof! {
+        encoded.lemma_fields();
+        spec::properties::encode_len(value);
+        spec::model::lemma::tier_width(tier as int);
+        spec::exec::encode::payload_shift((value - OFFSETS[tier as int]) as u64, tier as nat);
+        spec::exec::encode::shifted_prefix((value - OFFSETS[tier as int]) as int, tier as nat);
     }
+
+    encoded
 }
 
-/// `u64::from_be_bytes`, behind a name so a specification can be
-/// attached to it without touching call sites.
+/// TRUSTED: `u64::from_be_bytes` has no vstd specification. We assert that
+/// core's big-endian deserialisation agrees with the model's `be_value`.
+/// This can be checked against the `u64::from_be_bytes` docs.
+#[cfg_attr(feature = "verus", verus_verify(external_body))]
+#[cfg_attr(feature = "verus", verus_spec(v =>
+    ensures v as int == spec::be_value(bytes@),
+))]
 #[inline]
 const fn from_be_bytes(bytes: [u8; 8]) -> u64 {
     u64::from_be_bytes(bytes)
@@ -487,11 +563,25 @@ const fn from_be_bytes(bytes: [u8; 8]) -> u64 {
 /// Payload of a tier-`t` encoding, from its `t` big-endian bytes padded
 /// to the left with `8 - t` zeros.
 ///
-/// One helper for all eight `decode` arms. It is always inlined, so
-/// the codegen is the same as calling `from_be_bytes` directly.
+/// This exists so that each `decode` arm carries one proof obligation
+/// instead of eight copies. The padded array is the model's
+/// `zeros(8-t) + rest[..t]`, and leading zeros do not change `be_value`.
+/// It is always inlined, so the codegen is the same as calling
+/// `from_be_bytes` directly.
+#[cfg_attr(feature = "verus", verus_spec(p =>
+    requires
+        1 <= t <= 8,
+        rest.len() >= t,
+        bytes@ =~= spec::zeros((8 - t) as nat) + rest@.subrange(0, t as int),
+    ensures
+        p as int == spec::be_value(rest@.subrange(0, t as int)),
+))]
 #[inline]
-#[allow(unused_variables)] // `t`, `rest` document the arm's shape
+#[allow(unused_variables)] // `t`, `rest` are used only in the ghost proof block
 const fn payload_from(t: usize, rest: &[u8], bytes: [u8; 8]) -> u64 {
+    proof! {
+        spec::model::lemma::be_value_leading_zeros((8 - t) as nat, rest@.subrange(0, t as int));
+    }
     from_be_bytes(bytes)
 }
 
@@ -521,6 +611,12 @@ const fn payload_from(t: usize, rest: &[u8], bytes: [u8; 8]) -> u64 {
 /// ```
 #[inline]
 #[allow(clippy::indexing_slicing)] // every index is guarded by the preceding length check
+#[cfg_attr(feature = "verus", verus_spec(r =>
+    ensures
+        r matches Ok((v, n)) ==> spec::decode(buf@) == spec::DecodeOutcome::Ok(v as int, n as nat),
+        r matches Err(DecodeError::BufferTooShort) ==> spec::decode(buf@) is TooShort,
+        r matches Err(DecodeError::Overflow) ==> spec::decode(buf@) is Overflow,
+))]
 pub const fn decode(buf: &[u8]) -> Result<(u64, usize), DecodeError> {
     let Some((&tag, rest)) = buf.split_first() else {
         return Err(DecodeError::BufferTooShort);
@@ -627,11 +723,20 @@ pub const fn decode(buf: &[u8]) -> Result<(u64, usize), DecodeError> {
             )
         }
     };
+    proof! {
+        broadcast use spec::offset_table_matches;
+        let t = (consumed - 1) as int;
+        spec::model::lemma::be_value_leading_zeros((8 - t) as nat, rest@.subrange(0, t));
+        assert(rest@.subrange(0, t) =~= buf@.subrange(1, t + 1));
+        spec::exec::decode::arm(buf@, t, payload as int);
+    }
+
     match offset.checked_add(payload) {
         Some(value) => Ok((value, consumed)),
         None => Err(DecodeError::Overflow),
     }
 }
+
 /// Iterator over the bijou64-encoded values in `buf`.
 ///
 /// Calling [`decode_iter`] is equivalent to writing the manual cursor
@@ -779,6 +884,7 @@ impl<'a> arbitrary::Arbitrary<'a> for EncodedU64 {
 }
 
 /// Errors that can occur when decoding a `bijou64`.
+#[cfg_attr(feature = "verus", verus_verify(external_derive))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum DecodeError {

@@ -8,9 +8,12 @@
 //!
 //! [spec]: https://github.com/inkandswitch/bijou/blob/main/specs/bijou64.md
 
-use vstd::prelude::*;
+use vstd::{arithmetic::power::pow, prelude::*};
 
-use super::model::{lemma::*, *};
+use super::{
+    exec,
+    model::{lemma::*, *},
+};
 
 verus! {
 
@@ -79,6 +82,15 @@ proof fn be_value_leading_zeros_example() {
     reveal_with_fuel(be_value, 8);
     be_value_leading_zeros(5, seq![0x03, 0xC0]);
     assert(be_value(zeros(5) + seq![0x03, 0xC0]) == 960);
+}
+
+/// The shift trick on the worked example: 960 shifted into the top three
+/// bytes of a `u64`, spelled out and truncated, is `00 03 C0` again.
+proof fn shifted_prefix_example() {
+    reveal_with_fuel(be_bytes, 9);
+    reveal_with_fuel(pow, 9);
+    exec::encode::shifted_prefix(960, 3);
+    assert(be_bytes(960 * pow(256, 5), 8).subrange(0, 3) =~= seq![0x00u8, 0x03u8, 0xC0u8]);
 }
 
 /// The encode side of [§ Test Vectors][spec-test-vectors].
