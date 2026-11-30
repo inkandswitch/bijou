@@ -401,6 +401,13 @@ impl<'a> IntoIterator for &'a EncodedU64 {
     }
 }
 
+/// `u64::to_be_bytes`, behind a name so a specification can be attached
+/// to it without touching call sites.
+#[inline]
+const fn to_be_bytes(value: u64) -> [u8; 8] {
+    value.to_be_bytes()
+}
+
 /// Encodes `value` as a stack-allocated [`EncodedU64`].
 ///
 /// This is the alloc-free encoding entry point — the returned value
@@ -446,7 +453,7 @@ pub const fn encoded_bytes(value: u64) -> EncodedU64 {
     // literal that LLVM compiles to a single `bswap` + 9-byte store.
     let tag = (TAG_THRESHOLD as usize + tier - 1) as u8;
     let payload = (value - OFFSETS[tier]) << (8 * (NUM_TIERS - tier));
-    let pb = payload.to_be_bytes();
+    let pb = to_be_bytes(payload);
 
     EncodedU64 {
         buf: [tag, pb[0], pb[1], pb[2], pb[3], pb[4], pb[5], pb[6], pb[7]],
@@ -454,6 +461,24 @@ pub const fn encoded_bytes(value: u64) -> EncodedU64 {
         // so the cast cannot truncate.
         len: (tier + 1) as u8,
     }
+}
+
+/// `u64::from_be_bytes`, behind a name so a specification can be
+/// attached to it without touching call sites.
+#[inline]
+const fn from_be_bytes(bytes: [u8; 8]) -> u64 {
+    u64::from_be_bytes(bytes)
+}
+
+/// Payload of a tier-`t` encoding, from its `t` big-endian bytes padded
+/// to the left with `8 - t` zeros.
+///
+/// One helper for all eight `decode` arms. It is always inlined, so
+/// the codegen is the same as calling `from_be_bytes` directly.
+#[inline]
+#[allow(unused_variables)] // `t`, `rest` document the arm's shape
+const fn payload_from(t: usize, rest: &[u8], bytes: [u8; 8]) -> u64 {
+    from_be_bytes(bytes)
 }
 
 /// Decodes a `bijou64` from the front of `buf`.
@@ -481,7 +506,7 @@ pub const fn encoded_bytes(value: u64) -> EncodedU64 {
 /// assert_eq!((v, n), (300, 2));
 /// ```
 #[inline]
-#[allow(clippy::many_single_char_names)] // byte destructuring in slice patterns
+#[allow(clippy::indexing_slicing)] // every index is guarded by the preceding length check
 pub const fn decode(buf: &[u8]) -> Result<(u64, usize), DecodeError> {
     let Some((&tag, rest)) = buf.split_first() else {
         return Err(DecodeError::BufferTooShort);
@@ -491,63 +516,108 @@ pub const fn decode(buf: &[u8]) -> Result<(u64, usize), DecodeError> {
         return Ok((tag as u64, 1));
     }
 
-    // Read big-endian payload and add tier offset. Slice-pattern matching
-    // proves to the compiler that enough bytes exist in each arm, and
-    // `u64::from_be_bytes` reconstructs the payload without manual shifts.
+    // Read big-endian payload and add tier offset. Each arm checks the
+    // length once, then builds a fixed-shape `[u8; 8]` for
+    // `from_be_bytes`, which reconstructs the payload without manual
+    // shifts. These arms used to be slice patterns such as `&[a, b, ..]`.
+    // They are now an explicit length check and indexing, because Verus
+    // does not support `..` in slice patterns. The bounds check and the
+    // fixed-size copy are the same.
     //
     // NOTE: tried consolidating to a single tier-dispatched while-loop
     // pad — that regressed decode by 4–7× on Zen 5. LLVM specialises each
     // arm here to a fixed-size copy; the consolidated form compiles to a
     // runtime-length memcpy whose dispatch overhead dwarfs the work.
     // See `OPTIMISATION.md`.
+    let r = rest;
     let (offset, payload, consumed) = match tag {
-        0xF8 => match rest {
-            &[a, ..] => (OFFSETS[1], u64::from_be_bytes([0, 0, 0, 0, 0, 0, 0, a]), 2),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xF9 => match rest {
-            &[a, b, ..] => (OFFSETS[2], u64::from_be_bytes([0, 0, 0, 0, 0, 0, a, b]), 3),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFA => match rest {
-            &[a, b, c, ..] => (OFFSETS[3], u64::from_be_bytes([0, 0, 0, 0, 0, a, b, c]), 4),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFB => match rest {
-            &[a, b, c, d, ..] => (OFFSETS[4], u64::from_be_bytes([0, 0, 0, 0, a, b, c, d]), 5),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFC => match rest {
-            &[a, b, c, d, e, ..] => (OFFSETS[5], u64::from_be_bytes([0, 0, 0, a, b, c, d, e]), 6),
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFD => match rest {
-            &[a, b, c, d, e, f, ..] => {
-                (OFFSETS[6], u64::from_be_bytes([0, 0, a, b, c, d, e, f]), 7)
+        0xF8 => {
+            if r.is_empty() {
+                return Err(DecodeError::BufferTooShort);
             }
-            _ => return Err(DecodeError::BufferTooShort),
-        },
-        0xFE => match rest {
-            &[a, b, c, d, e, f, g, ..] => {
-                (OFFSETS[7], u64::from_be_bytes([0, a, b, c, d, e, f, g]), 8)
+            (
+                OFFSETS[1],
+                payload_from(1, r, [0, 0, 0, 0, 0, 0, 0, r[0]]),
+                2,
+            )
+        }
+        0xF9 => {
+            if r.len() < 2 {
+                return Err(DecodeError::BufferTooShort);
             }
-            _ => return Err(DecodeError::BufferTooShort),
-        },
+            (
+                OFFSETS[2],
+                payload_from(2, r, [0, 0, 0, 0, 0, 0, r[0], r[1]]),
+                3,
+            )
+        }
+        0xFA => {
+            if r.len() < 3 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
+                OFFSETS[3],
+                payload_from(3, r, [0, 0, 0, 0, 0, r[0], r[1], r[2]]),
+                4,
+            )
+        }
+        0xFB => {
+            if r.len() < 4 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
+                OFFSETS[4],
+                payload_from(4, r, [0, 0, 0, 0, r[0], r[1], r[2], r[3]]),
+                5,
+            )
+        }
+        0xFC => {
+            if r.len() < 5 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
+                OFFSETS[5],
+                payload_from(5, r, [0, 0, 0, r[0], r[1], r[2], r[3], r[4]]),
+                6,
+            )
+        }
+        0xFD => {
+            if r.len() < 6 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
+                OFFSETS[6],
+                payload_from(6, r, [0, 0, r[0], r[1], r[2], r[3], r[4], r[5]]),
+                7,
+            )
+        }
+        0xFE => {
+            if r.len() < 7 {
+                return Err(DecodeError::BufferTooShort);
+            }
+            (
+                OFFSETS[7],
+                payload_from(7, r, [0, r[0], r[1], r[2], r[3], r[4], r[5], r[6]]),
+                8,
+            )
+        }
         // 0xFF — only remaining value since tag >= TAG_THRESHOLD (248)
-        _ => match rest {
-            &[a, b, c, d, e, f, g, h, ..] => {
-                (OFFSETS[8], u64::from_be_bytes([a, b, c, d, e, f, g, h]), 9)
+        _ => {
+            if r.len() < 8 {
+                return Err(DecodeError::BufferTooShort);
             }
-            _ => return Err(DecodeError::BufferTooShort),
-        },
+            (
+                OFFSETS[8],
+                payload_from(8, r, [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]),
+                9,
+            )
+        }
     };
-
     match offset.checked_add(payload) {
         Some(value) => Ok((value, consumed)),
         None => Err(DecodeError::Overflow),
     }
 }
-
 /// Iterator over the bijou64-encoded values in `buf`.
 ///
 /// Calling [`decode_iter`] is equivalent to writing the manual cursor
