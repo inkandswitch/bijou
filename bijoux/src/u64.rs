@@ -99,6 +99,10 @@ const NUM_TIERS: usize = 8;
 /// Each tier's offset is the first value not representable by the previous
 /// tier. Recurrence: `offset(n) = offset(n-1) + 256^(n-1)` for `n >= 2`,
 /// with `offset(1) = 248` and `offset(0) = 0`.
+///
+/// Test-only. `OFFSETS` and `BOUNDS` are literals, and the
+/// `offset_table::recurrence` test pins those literals to this recurrence.
+#[cfg(test)]
 const fn tier_offset(n: usize) -> u64 {
     if n == 0 {
         return 0;
@@ -123,15 +127,15 @@ const fn tier_offset(n: usize) -> u64 {
 /// `OFFSETS[t]` is the first value that requires tier `t` (1-indexed).
 /// Index 0 is unused (tier 0 values are encoded as the tag byte itself).
 const OFFSETS: [u64; NUM_TIERS + 1] = [
-    tier_offset(0),
-    tier_offset(1),
-    tier_offset(2),
-    tier_offset(3),
-    tier_offset(4),
-    tier_offset(5),
-    tier_offset(6),
-    tier_offset(7),
-    tier_offset(8),
+    0x0000_0000_0000_0000,
+    0x0000_0000_0000_00F8,
+    0x0000_0000_0000_01F8,
+    0x0000_0000_0001_01F8,
+    0x0000_0000_0101_01F8,
+    0x0000_0001_0101_01F8,
+    0x0000_0101_0101_01F8,
+    0x0001_0101_0101_01F8,
+    0x0101_0101_0101_01F8,
 ];
 
 /// Per-tier upper bounds (exclusive).
@@ -140,14 +144,14 @@ const OFFSETS: [u64; NUM_TIERS + 1] = [
 /// `BOUNDS[t] == OFFSETS[t + 1]` for tiers 1–7. Tier 8 extends to
 /// `u64::MAX` (the decoder handles overflow via `checked_add`).
 const BOUNDS: [u64; NUM_TIERS + 1] = [
-    tier_offset(1), // tier 0 upper bound = tier 1 offset
-    tier_offset(2),
-    tier_offset(3),
-    tier_offset(4),
-    tier_offset(5),
-    tier_offset(6),
-    tier_offset(7),
-    tier_offset(8),
+    0x0000_0000_0000_00F8,
+    0x0000_0000_0000_01F8,
+    0x0000_0000_0001_01F8,
+    0x0000_0000_0101_01F8,
+    0x0000_0001_0101_01F8,
+    0x0000_0101_0101_01F8,
+    0x0001_0101_0101_01F8,
+    0x0101_0101_0101_01F8,
     u64::MAX, // tier 8 extends to u64::MAX
 ];
 
@@ -673,15 +677,18 @@ pub fn decode_all(buf: &[u8]) -> Result<Vec<u64>, DecodeError> {
 /// the same share. Every generated value is a valid, canonical encoding.
 #[cfg(feature = "arbitrary")]
 impl<'a> arbitrary::Arbitrary<'a> for EncodedU64 {
+    // `choose_index(NUM_TIERS + 1)` returns `0..=NUM_TIERS`, and both
+    // tables have `NUM_TIERS + 1` entries.
+    #[allow(clippy::indexing_slicing)]
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
         let tier = u.choose_index(NUM_TIERS + 1)?;
-        let lo = tier_offset(tier);
-        // `tier_offset` saturates past the top tier, which would exclude
-        // `u64::MAX` itself, so the top tier's bound is explicit.
+        let lo = OFFSETS[tier];
+        // `BOUNDS[t]` is the exclusive upper bound for tiers 0 to 7. The
+        // top tier runs to `u64::MAX` inclusive.
         let hi = if tier == NUM_TIERS {
             u64::MAX
         } else {
-            tier_offset(tier + 1) - 1
+            BOUNDS[tier] - 1
         };
         u.int_in_range(lo..=hi).map(encoded_bytes)
     }
@@ -724,6 +731,23 @@ mod tests {
                     "OFFSETS[{i}] does not satisfy recurrence"
                 );
             }
+
+            // The tables are literals. The generator above pins them.
+            for i in 0..=NUM_TIERS {
+                assert_eq!(
+                    OFFSETS[i],
+                    tier_offset(i),
+                    "OFFSETS[{i}] drifted from the recurrence"
+                );
+            }
+            for i in 0..NUM_TIERS {
+                assert_eq!(
+                    BOUNDS[i],
+                    tier_offset(i + 1),
+                    "BOUNDS[{i}] drifted from the recurrence"
+                );
+            }
+            assert_eq!(BOUNDS[NUM_TIERS], u64::MAX);
         }
 
         #[test]
