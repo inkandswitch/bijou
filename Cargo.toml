@@ -36,6 +36,10 @@ missing_debug_implementations = "warn"
 missing_docs = "warn"
 nonstandard_style = { level = "warn", priority = -1 }
 rust_2021_compatibility = { level = "warn", priority = -1 }
+# `verus_only` is set by `cargo verus` during verification and is never
+# declared in any manifest. Tell rustc it is expected so the default build
+# stays warning-free.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
 
 rust_2018_idioms = { level = "deny", priority = -1 }
 unreachable_pub = "deny"

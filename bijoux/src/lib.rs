@@ -53,6 +53,11 @@
 
 extern crate alloc;
 
+// Must precede the format modules: `#[macro_use]` scopes the stub
+// macros to everything declared after it.
+#[macro_use]
+mod verus_stubs;
+
 #[cfg(feature = "i128")]
 pub mod i128;
 #[cfg(feature = "i32")]
@@ -78,6 +83,10 @@ mod u32;
 mod u64;
 
 mod codec;
+
+#[cfg(feature = "verus")]
+#[allow(unused_imports)]
+use vstd::prelude::*;
 
 pub use codec::{Decode, Encode};
 

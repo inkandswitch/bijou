@@ -146,6 +146,116 @@
           doCheck = false;
         };
 
+        # ---------------------------------------------------------------
+        # Verus (formal verification). Also available on its own as
+        # `nix develop .#verus`.
+        #
+        # The release binaries pin a specific Rust toolchain. `rust_verify`
+        # dynamically links that toolchain's librustc_driver, so the
+        # `rustc-dev` component is needed. The `verus` launcher normally
+        # shells out to rustup to find the toolchain. `VERUS_USE_RUSTUP=0`
+        # skips that, and the toolchain goes on PATH/LD_LIBRARY_PATH here
+        # instead. Z3 comes from nixpkgs (the same 4.16.0 the release
+        # bundles).
+        # ---------------------------------------------------------------
+        verusVersion = "0.2026.11.02.8bf68ee";
+        verusRustVersion = "1.99.1";
+
+        verus-rust-toolchain = pkgs.rust-bin.stable.${verusRustVersion}.minimal.override {
+          extensions = [ "rustc-dev" "llvm-tools" "rust-src" "rustfmt" ];
+        };
+
+        verus = pkgs.stdenv.mkDerivation {
+          pname = "verus";
+          version = verusVersion;
+
+          src = pkgs.fetchurl {
+            url = "https://github.com/verus-lang/verus/releases/download/release/${verusVersion}/verus-${verusVersion}-x86-linux.zip";
+            sha256 = "f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c";
+          };
+
+          nativeBuildInputs = [ pkgs.unzip pkgs.autoPatchelfHook pkgs.makeWrapper ];
+          buildInputs = [ pkgs.stdenv.cc.cc.lib verus-rust-toolchain ];
+
+          sourceRoot = ".";
+          dontConfigure = true;
+          dontBuild = true;
+
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out/lib/verus $out/bin
+            cp -r verus-*/. $out/lib/verus/
+            rm -f $out/lib/verus/z3 # use nixpkgs z3 instead
+            chmod +x $out/lib/verus/verus $out/lib/verus/cargo-verus $out/lib/verus/rust_verify
+
+            # The launcher locates rust_verify next to its *real* path, and
+            # cargo-verus locates `verus` next to its own executable, so both
+            # real binaries stay together in lib/ and both wrappers in bin/.
+            #
+            # CARGO is pinned so that `cargo verus` works from the default
+            # dev shell too: cargo 1.90 would otherwise hand its own path to
+            # the subcommand, mixing toolchains with rust_verify (1.99.1).
+            for b in verus cargo-verus; do
+              makeWrapper $out/lib/verus/$b $out/bin/$b \
+                --set VERUS_USE_RUSTUP 0 \
+                --set VERUS_Z3_PATH ${pkgs.z3}/bin/z3 \
+                --set CARGO ${verus-rust-toolchain}/bin/cargo \
+                --prefix PATH : ${verus-rust-toolchain}/bin \
+                --prefix LD_LIBRARY_PATH : ${verus-rust-toolchain}/lib
+            done
+            runHook postInstall
+          '';
+        };
+
+        # verusfmt: formatter that understands `verus!{}` blocks (rustfmt
+        # indents their contents as a macro body). Separate upstream project.
+        verusfmt = pkgs.stdenv.mkDerivation rec {
+          pname = "verusfmt";
+          version = "0.7.4";
+
+          src = pkgs.fetchurl {
+            url = "https://github.com/verus-lang/verusfmt/releases/download/v${version}/verusfmt-x86_64-unknown-linux-gnu.tar.xz";
+            sha256 = "bbc5cb02c01efeaf9e66c93443ae782b11c5d8fd88c67d558c23216222971f4f";
+          };
+
+          nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+          buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+          dontConfigure = true;
+          dontBuild = true;
+
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 verusfmt $out/bin/verusfmt
+            runHook postInstall
+          '';
+        };
+
+        # verus-analyzer: rust-analyzer fork that parses Verus syntax and
+        # surfaces proof failures as diagnostics. Experimental upstream.
+        verus-analyzer = pkgs.stdenv.mkDerivation rec {
+          pname = "verus-analyzer";
+          version = "2026-09-25";
+
+          src = pkgs.fetchurl {
+            url = "https://github.com/verus-lang/verus-analyzer/releases/download/${version}/verus-analyzer-x86_64-unknown-linux-gnu.gz";
+            sha256 = "23170a3dcd814e401715b5f2112ce1c24488ce93f38c17858bb457c87cb49054";
+          };
+
+          nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+          buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+          dontUnpack = true;
+          dontConfigure = true;
+          dontBuild = true;
+
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out/bin
+            gunzip -c $src > $out/bin/verus-analyzer
+            chmod +x $out/bin/verus-analyzer
+            runHook postInstall
+          '';
+        };
+
         # wasm-bindgen-cli MUST match the workspace's `wasm-bindgen` crate
         # exactly (the test runner refuses mismatched schema versions), so
         # build it at the pinned version instead of taking whatever nixpkgs
@@ -376,6 +486,24 @@
               ulimit -v "$(( ''${BIJOU_MUTANTS_MEM_GB:-4} * 1024 * 1024 ))"
             ''}
             cargo mutants --workspace "$@" || [ $? -eq 3 ]
+          '';
+        };
+
+        # Formal verification of `bijoux::u64` against its Verus model. Not
+        # in the `ci` aggregate: it runs under Verus's own pinned Rust
+        # toolchain rather than the workspace one. Hosted CI runs it from
+        # verus.yml.
+        ci-verus = pkgs.writeShellApplication {
+          name = "bijou-ci-verus";
+          runtimeInputs = [verus verus-rust-toolchain pkgs.stdenv.cc];
+          text = ''
+            ${link-env}
+            set -x
+            cargo verus verify -p bijoux --features verus
+            # The annotated crate must still build and test without the
+            # feature, and build with it under plain rustc (ghost erasure).
+            cargo test -p bijoux
+            cargo build -p bijoux --features verus
           '';
         };
 
@@ -661,6 +789,12 @@
               pkgs.wasm-pack
               gungraun-runner
               wasm-bodge
+
+              # Formal verification. Self-contained wrappers (own Rust
+              # toolchain + z3), so they coexist with the 1.90 toolchain above.
+              verus
+              verusfmt
+              verus-analyzer
             ]
             ++ format-pkgs
             ++ cargo-installs
@@ -708,8 +842,25 @@
           (ci-checks
             // {
               ci = ci-all;
-              inherit ci-mutants ci-wasm-node;
+              inherit ci-mutants ci-verus ci-wasm-node;
             });
+
+        # Slim shell with only the verifier — for CI, or to run Verus
+        # without pulling in the full dev toolset.
+        devShells.verus = pkgs.mkShell {
+          name = "bijou_verus_shell";
+
+          nativeBuildInputs = [
+            verus
+            verus-rust-toolchain
+          ];
+
+          shellHook = ''
+            unset SOURCE_DATE_EPOCH
+            echo "Verus ${verusVersion} / Rust ${verusRustVersion}"
+            echo "verify: cargo verus verify -p bijoux --features verus"
+          '';
+        };
 
         formatter = pkgs.alejandra;
       }
