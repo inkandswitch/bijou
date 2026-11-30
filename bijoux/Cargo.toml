@@ -20,6 +20,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 arbitrary = { workspace = true, optional = true, features = ["derive"] }
 thiserror = { workspace = true }
+# Verus standard library. Only pulled in by the off-by-default `verus`
+# feature. The version must match the Verus release pinned in `flake.nix`
+# (see its toolchain manifest).
+vstd = { version = "=0.0.0-2026-11-01-0251", optional = true, default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 bijoux = { path = ".", features = ["bolero"] }
@@ -65,12 +69,19 @@ required-features = ["i64"]
 default = ["i32", "i64", "i128", "u32", "u64", "u128"]
 arbitrary = ["dep:arbitrary"]
 bolero = ["arbitrary"]
+# Formal verification with Verus: `cargo verus verify -p bijoux --features verus`.
+# Has no effect on compiled output. It only enables the spec/proof modules.
+verus = ["dep:vstd"]
 i32 = []
 i64 = []
 i128 = []
 u32 = []
 u64 = []
 u128 = []
+
+# Opt-in for `cargo verus verify`. Only meaningful together with `--features verus`.
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

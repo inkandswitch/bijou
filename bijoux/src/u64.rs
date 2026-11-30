@@ -85,6 +85,20 @@
 #[allow(unused_imports)] // vec! macro used in tests
 use alloc::{vec, vec::Vec};
 
+/// Verus specification and proofs for this format (ghost code only).
+///
+/// Gated on `verus_only` as well as the feature. `cargo verus` sets that
+/// cfg and plain `cargo build --features verus` does not. Under plain
+/// rustc, `vstd` is ghost-erased, so spec items such as `pow` do not
+/// exist. The `proof!` blocks that refer to `spec::…` are erased in that
+/// build too, so nothing is left dangling.
+#[cfg(all(feature = "verus", verus_only))]
+pub mod spec;
+
+#[cfg(feature = "verus")]
+#[allow(unused_imports)] // used by the verus_spec attributes below
+use vstd::prelude::*;
+
 /// Maximum number of bytes a `bijou64` encoding can occupy.
 pub const MAX_BYTES: usize = 9;
 
