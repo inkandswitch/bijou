@@ -489,6 +489,24 @@
           '';
         };
 
+        # Formal verification of `bijoux::u64` against its Verus model. Not
+        # in the `ci` aggregate: it runs under Verus's own pinned Rust
+        # toolchain rather than the workspace one. Hosted CI runs it from
+        # verus.yml.
+        ci-verus = pkgs.writeShellApplication {
+          name = "bijou-ci-verus";
+          runtimeInputs = [verus verus-rust-toolchain pkgs.stdenv.cc];
+          text = ''
+            ${link-env}
+            set -x
+            cargo verus verify -p bijoux --features verus
+            # The annotated crate must still build and test without the
+            # feature, and build with it under plain rustc (ghost erasure).
+            cargo test -p bijoux
+            cargo build -p bijoux --features verus
+          '';
+        };
+
         ci-all = pkgs.writeShellApplication {
           name = "bijou-ci";
           runtimeInputs = pkgs.lib.attrValues ci-checks ++ [ci-wasm-node];
@@ -824,7 +842,7 @@
           (ci-checks
             // {
               ci = ci-all;
-              inherit ci-mutants ci-wasm-node;
+              inherit ci-mutants ci-verus ci-wasm-node;
             });
 
         # Slim shell with only the verifier — for CI, or to run Verus
