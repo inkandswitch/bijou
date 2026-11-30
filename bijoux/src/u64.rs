@@ -85,13 +85,9 @@
 #[allow(unused_imports)] // vec! macro used in tests
 use alloc::{vec, vec::Vec};
 
-/// Verus specification and proofs for this format (ghost code only).
+/// Verus bridge to the bijou model, at 8 tiers (ghost code only).
 ///
-/// Gated on `verus_only` as well as the feature. `cargo verus` sets that
-/// cfg and plain `cargo build --features verus` does not. Under plain
-/// rustc, `vstd` is ghost-erased, so spec items such as `pow` do not
-/// exist. The `proof!` blocks that refer to `spec::…` are erased in that
-/// build too, so nothing is left dangling.
+/// Gated on `verus_only` as well as the feature. See [`crate::spec`].
 #[cfg(all(feature = "verus", verus_only))]
 pub mod spec;
 
@@ -200,8 +196,7 @@ const BOUNDS: [u64; NUM_TIERS + 1] = [
 pub const fn encoded_len(value: u64) -> usize {
     proof! {
         broadcast use spec::offset_table_matches;
-        spec::model::lemma::tier_exists_unique(value as int);
-        spec::properties::encode_len(value);
+        spec::encode_len(value);
     }
 
     // Fast path: tier 0 values (0–247) are the most common in many
@@ -213,6 +208,9 @@ pub const fn encoded_len(value: u64) -> usize {
     // For multi-byte tiers, derive the tier from the value's bit-width
     // via `leading_zeros` (a single `lzcnt`/`clz` instruction on most
     // architectures), then correct with one comparison.
+    proof! {
+        spec::bit_width_bounds(value);
+    }
     let bw = 64 - value.leading_zeros(); // u32, 8..=64 here
 
     // Tier boundaries align to bit-widths 8, 9, 17, 25, 33, 41, 49, 57.
@@ -221,8 +219,7 @@ pub const fn encoded_len(value: u64) -> usize {
     let candidate = ((bw - 1) / 8 + 2) as usize;
 
     proof! {
-        spec::exec::encode::bit_width_bounds(value);
-        spec::exec::encode::candidate_tier(value);
+        spec::candidate_tier(value);
     }
 
     // The candidate can be at most 1 too high because bijou64's tier
@@ -451,7 +448,7 @@ impl<'a> IntoIterator for &'a EncodedU64 {
 /// `spec/tests.rs`.
 #[cfg_attr(feature = "verus", verus_verify(external_body))]
 #[cfg_attr(feature = "verus", verus_spec(b =>
-    ensures b@ =~= spec::be_bytes(value as int, 8),
+    ensures b@ =~= spec::model::be_bytes(value as int, 8),
 ))]
 #[inline]
 const fn to_be_bytes(value: u64) -> [u8; 8] {
@@ -500,12 +497,15 @@ pub const fn encoded_bytes(value: u64) -> EncodedU64 {
         };
         proof! {
             encoded.lemma_fields();
-            spec::properties::small_identity(value);
+            spec::small_identity(value);
             assert(value & 0xFF == value) by (bit_vector) requires value < 256;
         }
         return encoded;
     }
 
+    proof! {
+        spec::bit_width_bounds(value);
+    }
     let bw = 64 - value.leading_zeros();
     let mut tier = ((bw - 1) / 8 + 1) as usize;
     if value < BOUNDS[tier - 1] {
@@ -514,9 +514,8 @@ pub const fn encoded_bytes(value: u64) -> EncodedU64 {
 
     proof! {
         broadcast use spec::offset_table_matches;
-        spec::model::lemma::tier_exists_unique(value as int);
-        spec::exec::encode::bit_width_bounds(value);
-        spec::exec::encode::candidate_tier(value);
+        spec::encode_len(value);
+        spec::candidate_tier(value);
         // From here, tier == tier_of(value), so
         // offset(tier) <= value < bound(tier).
     }
@@ -539,10 +538,9 @@ pub const fn encoded_bytes(value: u64) -> EncodedU64 {
 
     proof! {
         encoded.lemma_fields();
-        spec::properties::encode_len(value);
-        spec::model::lemma::tier_width(tier as int);
-        spec::exec::encode::payload_shift((value - OFFSETS[tier as int]) as u64, tier as nat);
-        spec::exec::encode::shifted_prefix((value - OFFSETS[tier as int]) as int, tier as nat);
+        spec::tier_width(tier as int);
+        spec::payload_shift((value - OFFSETS[tier as int]) as u64, tier as nat);
+        spec::shifted_prefix((value - OFFSETS[tier as int]) as int, tier as nat);
     }
 
     encoded
@@ -580,7 +578,7 @@ const fn from_be_bytes(bytes: [u8; 8]) -> u64 {
 #[allow(unused_variables)] // `t`, `rest` are used only in the ghost proof block
 const fn payload_from(t: usize, rest: &[u8], bytes: [u8; 8]) -> u64 {
     proof! {
-        spec::model::lemma::be_value_leading_zeros((8 - t) as nat, rest@.subrange(0, t as int));
+        spec::padded_payload(bytes@, rest@, t as int);
     }
     from_be_bytes(bytes)
 }
@@ -726,9 +724,8 @@ pub const fn decode(buf: &[u8]) -> Result<(u64, usize), DecodeError> {
     proof! {
         broadcast use spec::offset_table_matches;
         let t = (consumed - 1) as int;
-        spec::model::lemma::be_value_leading_zeros((8 - t) as nat, rest@.subrange(0, t));
         assert(rest@.subrange(0, t) =~= buf@.subrange(1, t + 1));
-        spec::exec::decode::arm(buf@, t, payload as int);
+        spec::decode_arm(buf@, t, payload as int);
     }
 
     match offset.checked_add(payload) {

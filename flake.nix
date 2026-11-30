@@ -489,7 +489,7 @@
           '';
         };
 
-        # Formal verification of `bijoux::u64` against its Verus model. Not
+        # Formal verification of `bijoux` against its Verus model. Not
         # in the `ci` aggregate: it runs under Verus's own pinned Rust
         # toolchain rather than the workspace one. Hosted CI runs it from
         # verus.yml.

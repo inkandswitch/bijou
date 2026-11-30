@@ -40,6 +40,15 @@
 
 pub use crate::u32::{DecodeError, MAX_BYTES};
 
+/// Verus bridge to the signed bijou model, at 16 tiers (ghost code only).
+///
+/// Gated on `verus_only` as well as the feature. See [`crate::spec`].
+#[cfg(all(feature = "verus", verus_only))]
+pub mod spec;
+
+#[cfg(feature = "verus")]
+use vstd::prelude::*;
+
 use alloc::vec::Vec;
 
 /// Stack-only encoded form of a bijou32s value.
@@ -55,6 +64,7 @@ use alloc::vec::Vec;
 /// signed format is **zigzag order, not numeric order** (see the
 /// module docs). `Eq`/`Hash`/`Borrow<[u8]>` are byte-wise and
 /// mutually consistent.
+#[cfg_attr(feature = "verus", verus_verify(external_derive))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(transparent)]
 // Same container, signed interpretation: bijou32s is defined as
@@ -75,6 +85,7 @@ impl<'a> arbitrary::Arbitrary<'a> for EncodedI32 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify)]
 impl EncodedI32 {
     /// Length of the encoding in bytes (always in `1..=MAX_BYTES`).
     #[inline]
@@ -93,7 +104,14 @@ impl EncodedI32 {
     /// The encoded bytes as a `&[u8]` of the correct length.
     #[inline]
     #[must_use]
+    #[cfg_attr(feature = "verus", verus_spec(s =>
+        requires self.wf(),
+        ensures s@ =~= self.view(),
+    ))]
     pub const fn as_slice(&self) -> &[u8] {
+        proof! {
+            self.lemma_fields();
+        }
         self.0.as_slice()
     }
 }
@@ -121,6 +139,7 @@ impl core::borrow::Borrow<[u8]> for EncodedI32 {
     }
 }
 
+#[cfg_attr(feature = "verus", verus_verify(external))]
 impl IntoIterator for EncodedI32 {
     type Item = u8;
     type IntoIter = <crate::u32::EncodedU32 as IntoIterator>::IntoIter;
@@ -146,7 +165,13 @@ impl<'a> IntoIterator for &'a EncodedI32 {
 #[inline]
 #[must_use]
 #[allow(clippy::cast_sign_loss)] // reinterpreting the bits is the point
+#[cfg_attr(feature = "verus", verus_spec(z =>
+    ensures z as int == spec::zigzag(n as int),
+))]
 pub const fn zigzag(n: i32) -> u32 {
+    proof! {
+        spec::zigzag_bits(n);
+    }
     ((n << 1) ^ (n >> 31)) as u32
 }
 
@@ -154,7 +179,15 @@ pub const fn zigzag(n: i32) -> u32 {
 #[inline]
 #[must_use]
 #[allow(clippy::cast_possible_wrap)] // the wrap is the point
+#[cfg_attr(feature = "verus", verus_spec(n =>
+    ensures n as int == spec::unzigzag(u as int),
+))]
 pub const fn unzigzag(u: u32) -> i32 {
+    proof! {
+        spec::unzigzag_bits(u);
+        assert(u & 1 <= 1) by (bit_vector);
+        assert(u >> 1 <= i32::MAX) by (bit_vector);
+    }
     ((u >> 1) as i32) ^ -((u & 1) as i32)
 }
 
@@ -171,6 +204,9 @@ pub const fn unzigzag(u: u32) -> i32 {
 /// ```
 #[inline]
 #[must_use]
+#[cfg_attr(feature = "verus",
+    verus_spec(n => ensures n == spec::encode(value).len())
+)]
 pub const fn encoded_len(value: i32) -> usize {
     crate::u32::encoded_len(zigzag(value))
 }
@@ -184,8 +220,21 @@ pub fn encode(value: i32, buf: &mut Vec<u8>) {
 /// Encodes `value` without allocating, returning an [`EncodedI32`].
 #[inline]
 #[must_use]
+// The `let encoded = ..` binding exists so that the ghost block after it
+// can name the value. Without the feature the block erases, and clippy
+// sees a `let` immediately returned.
+#[allow(clippy::let_and_return)]
+#[cfg_attr(feature = "verus", verus_spec(e =>
+    ensures
+        e.wf(),
+        e.view() =~= spec::encode(value),
+))]
 pub const fn encoded_bytes(value: i32) -> EncodedI32 {
-    EncodedI32(crate::u32::encoded_bytes(zigzag(value)))
+    let encoded = EncodedI32(crate::u32::encoded_bytes(zigzag(value)));
+    proof! {
+        encoded.lemma_fields();
+    }
+    encoded
 }
 
 /// Decodes one value from the front of `buf`, returning it along with
@@ -197,6 +246,12 @@ pub const fn encoded_bytes(value: i32) -> EncodedI32 {
 /// [`DecodeError::Overflow`] if a 5-byte payload exceeds the `u32`
 /// (zigzag) range.
 #[inline]
+#[cfg_attr(feature = "verus", verus_spec(r =>
+    ensures
+        r matches Ok((v, n)) ==> spec::decode(buf@) == crate::spec::model::DecodeOutcome::Ok(v as int, n as nat),
+        r matches Err(DecodeError::BufferTooShort) ==> spec::decode(buf@) is TooShort,
+        r matches Err(DecodeError::Overflow) ==> spec::decode(buf@) is Overflow,
+))]
 pub const fn decode(buf: &[u8]) -> Result<(i32, usize), DecodeError> {
     match crate::u32::decode(buf) {
         Ok((value, consumed)) => Ok((unzigzag(value), consumed)),
