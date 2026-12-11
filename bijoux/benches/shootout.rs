@@ -1,6 +1,6 @@
 //! Variable-length integer encoding shootout.
 //!
-//! Compares bijou64 against varu64, vu64, vu128, and leb128 across several
+//! Compares bijou64 against bovin, varu64, vu64, vu128, and leb128 across several
 //! value distributions that reflect real-world usage in Subduction:
 //!
 //! - **Tiny** (0–247): blob counts, small lengths, enum tags
@@ -115,6 +115,16 @@ fn pre_encode_bijou64(values: &[u64]) -> (Vec<u8>, Vec<usize>) {
     (buf, offsets)
 }
 
+fn pre_encode_bovin(values: &[u64]) -> (Vec<u8>, Vec<usize>) {
+    let mut buf = Vec::with_capacity(values.len() * 5);
+    let mut offsets = Vec::with_capacity(values.len());
+    for &v in values {
+        offsets.push(buf.len());
+        bovin::encode_extend_vec(v, &mut buf);
+    }
+    (buf, offsets)
+}
+
 fn pre_encode_varu64(values: &[u64]) -> (Vec<u8>, Vec<usize>) {
     let mut buf = Vec::with_capacity(values.len() * 5);
     let mut tmp = [0u8; 9];
@@ -175,6 +185,19 @@ fn bench_encode(c: &mut Criterion) {
                 |mut buf| {
                     for &v in values {
                         bijoux::u64::encode(v, &mut buf);
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+
+        group.bench_function(BenchmarkId::new("bovin", ""), |b| {
+            b.iter_batched(
+                || Vec::with_capacity(BATCH * 9),
+                |mut buf| {
+                    for &v in values {
+                        bovin::encode_extend_vec(v, &mut buf);
                     }
                     buf
                 },
@@ -247,6 +270,7 @@ fn bench_decode(c: &mut Criterion) {
         group.throughput(Throughput::Elements(BATCH as u64));
 
         let (bijou_buf, bijou_off) = pre_encode_bijou64(values);
+        let (bovin_buf, bovin_off) = pre_encode_bovin(values);
         let (varu_buf, varu_off) = pre_encode_varu64(values);
         let (vu64_buf, vu64_off) = pre_encode_vu64(values);
         let (vu_buf, vu_off) = pre_encode_vu128(values);
@@ -257,6 +281,17 @@ fn bench_decode(c: &mut Criterion) {
                 let mut sum = 0u64;
                 for &off in &bijou_off {
                     let (v, _) = bijoux::u64::decode(&bijou_buf[off..]).unwrap();
+                    sum = sum.wrapping_add(v);
+                }
+                sum
+            });
+        });
+
+        group.bench_function(BenchmarkId::new("bovin", ""), |b| {
+            b.iter(|| {
+                let mut sum = 0u64;
+                for &off in &bovin_off {
+                    let (v, _) = bovin::decode::<u64>(&bovin_buf[off..]).unwrap();
                     sum = sum.wrapping_add(v);
                 }
                 sum
@@ -335,6 +370,16 @@ fn bench_encoded_size(c: &mut Criterion) {
             });
         });
 
+        group.bench_function(BenchmarkId::new("bovin", dist_name), |b| {
+            b.iter(|| {
+                let mut total = 0usize;
+                for &v in values {
+                    total += bovin::encoded_len(v);
+                }
+                total
+            });
+        });
+
         group.bench_function(BenchmarkId::new("varu64", dist_name), |b| {
             b.iter(|| {
                 let mut total = 0usize;
@@ -369,6 +414,7 @@ fn bench_stream_decode(c: &mut Criterion) {
         group.throughput(Throughput::Elements(BATCH as u64));
 
         let (bijou_buf, _) = pre_encode_bijou64(values);
+        let (bovin_buf, _) = pre_encode_bovin(values);
         let (varu_buf, _) = pre_encode_varu64(values);
         let (vu64_buf, _) = pre_encode_vu64(values);
         let (vu_buf, _) = pre_encode_vu128(values);
@@ -380,6 +426,19 @@ fn bench_stream_decode(c: &mut Criterion) {
                 let mut sum = 0u64;
                 while pos < bijou_buf.len() {
                     let (v, n) = bijoux::u64::decode(&bijou_buf[pos..]).unwrap();
+                    sum = sum.wrapping_add(v);
+                    pos += n;
+                }
+                sum
+            });
+        });
+
+        group.bench_function(BenchmarkId::new("bovin", ""), |b| {
+            b.iter(|| {
+                let mut pos = 0;
+                let mut sum = 0u64;
+                while pos < bovin_buf.len() {
+                    let (v, n) = bovin::decode::<u64>(&bovin_buf[pos..]).unwrap();
                     sum = sum.wrapping_add(v);
                     pos += n;
                 }
@@ -452,7 +511,7 @@ fn bench_stream_decode(c: &mut Criterion) {
 
 /// Canonical decode: decode + verify that the encoding is minimal.
 ///
-/// bijou64 is canonical by construction (disjoint tier ranges).
+/// bijou64 and bovin are canonical by construction (disjoint tier ranges).
 /// varu64 and vu64 always perform a runtime canonicality check.
 /// vu128 and leb128 accept overlong encodings, so we wrap them
 /// with a re-encode-and-compare-length check.
@@ -462,6 +521,7 @@ fn bench_canonical_decode(c: &mut Criterion) {
         group.throughput(Throughput::Elements(BATCH as u64));
 
         let (bijou_buf, bijou_off) = pre_encode_bijou64(values);
+        let (bovin_buf, bovin_off) = pre_encode_bovin(values);
         let (varu_buf, varu_off) = pre_encode_varu64(values);
         let (vu64_buf, vu64_off) = pre_encode_vu64(values);
         let (vu_buf, vu_off) = pre_encode_vu128(values);
@@ -473,6 +533,18 @@ fn bench_canonical_decode(c: &mut Criterion) {
                 let mut sum = 0u64;
                 for &off in &bijou_off {
                     let (v, _) = bijoux::u64::decode(&bijou_buf[off..]).unwrap();
+                    sum = sum.wrapping_add(v);
+                }
+                sum
+            });
+        });
+
+        // bovin: canonical by construction — same as regular decode
+        group.bench_function(BenchmarkId::new("bovin", ""), |b| {
+            b.iter(|| {
+                let mut sum = 0u64;
+                for &off in &bovin_off {
+                    let (v, _) = bovin::decode::<u64>(&bovin_buf[off..]).unwrap();
                     sum = sum.wrapping_add(v);
                 }
                 sum

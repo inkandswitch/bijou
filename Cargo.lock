@@ -120,6 +120,7 @@ dependencies = [
  "arbitrary",
  "bijoux",
  "bolero",
+ "bovin",
  "criterion",
  "gungraun",
  "leb128",
@@ -260,6 +261,12 @@ dependencies = [
  "bolero-engine",
  "cc",
 ]
+
+[[package]]
+name = "bovin"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a79482c629a8bf799732de74c9a2310ba4aa86dd48bdf0cda3e873e1ba9d057"
 
 [[package]]
 name = "bumpalo"

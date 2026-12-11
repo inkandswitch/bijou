@@ -105,6 +105,14 @@ fn pre_encode_bijou64(values: &[u64]) -> Vec<u8> {
     buf
 }
 
+fn pre_encode_bovin(values: &[u64]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(values.len() * 5);
+    for &v in values {
+        bovin::encode_extend_vec(v, &mut buf);
+    }
+    buf
+}
+
 fn pre_encode_varu64(values: &[u64]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(values.len() * 5);
     let mut tmp = [0u8; 9];
@@ -159,6 +167,23 @@ fn encode_bijou64(values: Vec<u64>) -> Vec<u8> {
     let mut buf = Vec::with_capacity(values.len() * 9);
     for &v in black_box(&values) {
         bijoux::u64::encode(v, &mut buf);
+    }
+    buf
+}
+
+#[library_benchmark]
+#[benches::dist(
+    tiny_values(),
+    small_values(),
+    medium_values(),
+    large_values(),
+    boundary_values(),
+    uniform_values()
+)]
+fn encode_bovin(values: Vec<u64>) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(values.len() * 9);
+    for &v in black_box(&values) {
+        bovin::encode_extend_vec(v, &mut buf);
     }
     buf
 }
@@ -236,6 +261,27 @@ fn decode_bijou64(buf: Vec<u8>) -> u64 {
     let mut sum = 0u64;
     while pos < buf.len() {
         let (v, n) = bijoux::u64::decode(&buf[pos..]).unwrap();
+        sum = sum.wrapping_add(v);
+        pos += n;
+    }
+    sum
+}
+
+#[library_benchmark]
+#[benches::dist(
+    pre_encode_bovin(&tiny_values()),
+    pre_encode_bovin(&small_values()),
+    pre_encode_bovin(&medium_values()),
+    pre_encode_bovin(&large_values()),
+    pre_encode_bovin(&boundary_values()),
+    pre_encode_bovin(&uniform_values())
+)]
+fn decode_bovin(buf: Vec<u8>) -> u64 {
+    let buf = black_box(&buf);
+    let mut pos = 0;
+    let mut sum = 0u64;
+    while pos < buf.len() {
+        let (v, n) = bovin::decode::<u64>(&buf[pos..]).unwrap();
         sum = sum.wrapping_add(v);
         pos += n;
     }
@@ -361,6 +407,23 @@ fn encoded_size_bijou64(values: Vec<u64>) -> usize {
     boundary_values(),
     uniform_values()
 )]
+fn encoded_size_bovin(values: Vec<u64>) -> usize {
+    let mut total = 0usize;
+    for &v in black_box(&values) {
+        total += bovin::encoded_len(v);
+    }
+    total
+}
+
+#[library_benchmark]
+#[benches::dist(
+    tiny_values(),
+    small_values(),
+    medium_values(),
+    large_values(),
+    boundary_values(),
+    uniform_values()
+)]
 fn encoded_size_varu64(values: Vec<u64>) -> usize {
     let mut total = 0usize;
     for &v in black_box(&values) {
@@ -392,17 +455,17 @@ fn encoded_size_vu64(values: Vec<u64>) -> usize {
 
 library_benchmark_group!(
     name = encode_group;
-    benchmarks = encode_bijou64, encode_varu64, encode_vu64, encode_leb128
+    benchmarks = encode_bijou64, encode_bovin, encode_varu64, encode_vu64, encode_leb128
 );
 
 library_benchmark_group!(
     name = decode_group;
-    benchmarks = decode_bijou64, decode_varu64, decode_vu64, decode_vu128, decode_leb128
+    benchmarks = decode_bijou64, decode_bovin, decode_varu64, decode_vu64, decode_vu128, decode_leb128
 );
 
 library_benchmark_group!(
     name = encoded_size_group;
-    benchmarks = encoded_size_bijou64, encoded_size_varu64, encoded_size_vu64
+    benchmarks = encoded_size_bijou64, encoded_size_bovin, encoded_size_varu64, encoded_size_vu64
 );
 
 main!(
