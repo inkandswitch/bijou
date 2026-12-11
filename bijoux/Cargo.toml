@@ -24,6 +24,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 bijoux = { path = ".", features = ["bolero"] }
 bolero = { workspace = true, features = ["arbitrary"] }
+bovin = "0.1.0"
 criterion = { workspace = true }
 criterion_pprof = { workspace = true }
 gungraun = "=0.19.4"
